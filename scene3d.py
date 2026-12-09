@@ -55,7 +55,26 @@ def write_wav_f32(path, x, sr):
     open(path, 'wb').write(hdr + data)
 
 def process_source(src, tmpdir, idx):
-    """GPU-свёртка одного источника -> (stereo ndarray, sr)."""
+    """GPU-свёртка одного источника -> (stereo ndarray, sr).
+
+    Если заданы ir_l/ir_r — каждый канал сворачивается со своим IR
+    (совместимо с HRTF-датасетами: левое/правое ухо).
+    """
+    ir_l = src.get('ir_l')
+    ir_r = src.get('ir_r')
+    if ir_l and ir_r:
+        ql = os.path.join(tmpdir, f'src{idx}_l.wav')
+        qr = os.path.join(tmpdir, f'src{idx}_r.wav')
+        for ir, out in ((ir_l, ql), (ir_r, qr)):
+            r = subprocess.run([ENGINE, src['input'], ir, out], capture_output=True, text=True)
+            if r.returncode != 0:
+                print(r.stderr[-1500:], file=sys.stderr); sys.exit(1)
+        yl, sr = read_wav(ql)
+        yr, _ = read_wav(qr)
+        n = min(len(yl), len(yr))
+        y = np.stack([yl[:n, 0], yr[:n, 0]], axis=1)
+        return y, sr
+
     out = os.path.join(tmpdir, f'src{idx}.wav')
     r = subprocess.run([ENGINE, src['input'], src['ir'], out],
                        capture_output=True, text=True)

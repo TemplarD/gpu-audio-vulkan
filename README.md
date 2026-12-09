@@ -75,10 +75,13 @@ arecord -f FLOAT_LE -c 1 -r 48000 | \
   "listener": [0.0, 0.0],
   "sources": [
     {"input": "voice.wav", "ir": "room.wav", "pos": [-3.0, 1.0]},
-    {"input": "rain.wav",  "ir": "room.wav", "pos": [ 2.0, 2.0]}
+    {"input": "rain.wav",  "ir_l": "hrtf_l.wav", "ir_r": "hrtf_r.wav", "pos": [2.0, 2.0]}
   ]
 }
 ```
+
+A source may use a single `ir` (applied to both channels) or per-ear `ir_l`/`ir_r`
+(e.g. HRTF impulse responses from CIPIC / MIT KEMAR datasets).
 
 ```bash
 python3 scene3d.py scene.json
