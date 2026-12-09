@@ -1,0 +1,22 @@
+#version 450
+// FIR-свёртка: y[i] = sum_{t<K} x[i+t] * h[t]
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer InBuf  { float x[]; } inb;
+layout(binding = 1) readonly buffer TapBuf { float h[]; } tapb;
+layout(binding = 2) writeonly buffer OutBuf { float y[]; } outb;
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint k;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    float acc = 0.0;
+    for (uint t = 0u; t < pc.k; ++t) {
+        acc += inb.x[i + t] * tapb.h[t];
+    }
+    outb.y[i] = acc;
+}

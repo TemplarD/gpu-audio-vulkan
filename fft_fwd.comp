@@ -1,0 +1,52 @@
+#version 450
+// Batch forward FFT (real input, zero-padded to FFT_N, Cooley-Tukey in shared memory)
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer In  { float x[]; } inb;   // blocks*B floats
+layout(binding = 1) writeonly buffer Out { vec2  y[]; } outb; // blocks*FFT_N
+
+layout(push_constant) uniform PC { uint blocks; } pc;
+
+#define FFT_N 1024u
+#define B 512u
+const float PI = 3.14159265358979323846;
+
+shared vec2 s[FFT_N];
+
+void main() {
+    uint b = gl_WorkGroupID.x;
+    uint t = gl_LocalInvocationID.x;
+    uint ib = b * FFT_N;
+    uint xb = b * B;
+
+    // load real block, zero-pad, bit-reverse into shared
+    for (uint i = t; i < FFT_N; i += 256u) {
+        uint r = bitfieldReverse(i) >> 22u;   // 10-bit reversal
+        float v = (i < B) ? inb.x[xb + i] : 0.0;
+        s[r] = vec2(v, 0.0);
+    }
+    barrier();
+
+    // iterative Cooley-Tukey, forward: w = exp(-i*2pi*j/len)
+    for (uint len = 2u; len <= FFT_N; len <<= 1u) {
+        uint h = len >> 1u;
+        for (uint k = t; k < (FFT_N >> 1u); k += 256u) {
+            uint g = k / h;
+            uint j = k - g * h;
+            uint i0 = g * len + j;
+            uint i1 = i0 + h;
+            float ang = 2.0 * PI * float(j) / float(len);
+            float c = cos(ang);
+            float sn = -sin(ang);                 // forward
+            vec2 w = vec2(c, sn);
+            vec2 a = s[i0];
+            vec2 bb = s[i1];
+            vec2 tval = vec2(bb.x * w.x - bb.y * w.y, bb.x * w.y + bb.y * w.x);
+            s[i0] = a + tval;
+            s[i1] = a - tval;
+        }
+        barrier();
+    }
+
+    for (uint i = t; i < FFT_N; i += 256u) outb.y[ib + i] = s[i];
+}

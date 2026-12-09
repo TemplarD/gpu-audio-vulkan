@@ -1,0 +1,48 @@
+#version 450
+// Batch inverse FFT: unnormalized inverse (exp(+i*2pi*j/len)), then scale by 1/FFT_N
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer In  { vec2 x[]; } inb;
+layout(binding = 1) writeonly buffer Out { vec2 y[]; } outb;
+
+layout(push_constant) uniform PC { uint blocks; } pc;
+
+#define FFT_N 1024u
+const float PI = 3.14159265358979323846;
+
+shared vec2 s[FFT_N];
+
+void main() {
+    uint b = gl_WorkGroupID.x;
+    uint t = gl_LocalInvocationID.x;
+    uint ib = b * FFT_N;
+
+    for (uint i = t; i < FFT_N; i += 256u) {
+        uint r = bitfieldReverse(i) >> 22u;
+        s[r] = inb.x[ib + i];
+    }
+    barrier();
+
+    for (uint len = 2u; len <= FFT_N; len <<= 1u) {
+        uint h = len >> 1u;
+        for (uint k = t; k < (FFT_N >> 1u); k += 256u) {
+            uint g = k / h;
+            uint j = k - g * h;
+            uint i0 = g * len + j;
+            uint i1 = i0 + h;
+            float ang = 2.0 * PI * float(j) / float(len);
+            float c = cos(ang);
+            float sn = sin(ang);                  // inverse
+            vec2 w = vec2(c, sn);
+            vec2 a = s[i0];
+            vec2 bb = s[i1];
+            vec2 tval = vec2(bb.x * w.x - bb.y * w.y, bb.x * w.y + bb.y * w.x);
+            s[i0] = a + tval;
+            s[i1] = a - tval;
+        }
+        barrier();
+    }
+
+    float scale = 1.0 / float(FFT_N);
+    for (uint i = t; i < FFT_N; i += 256u) outb.y[ib + i] = s[i] * scale;
+}

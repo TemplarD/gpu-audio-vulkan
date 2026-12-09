@@ -1,0 +1,33 @@
+CC      ?= gcc
+CFLAGS  ?= -O2 -Wall
+GLSL    ?= glslc
+LDLIBS  ?= -lvulkan -lm
+
+SHADERS = fir.spv fft_fwd.spv fft_inv.spv cmul_accum.spv cmul_ring.spv overlap_add.spv
+BINS    = vk_fir fft_conv fft_stream
+
+all: $(BINS)
+
+%.spv: %.comp
+	$(GLSL) $< -o $@
+
+vk_fir: vk_fir.c fir.spv
+	$(CC) $(CFLAGS) vk_fir.c $(LDLIBS) -o $@
+
+fft_conv: fft_conv.c fft_fwd.spv fft_inv.spv cmul_accum.spv overlap_add.spv
+	$(CC) $(CFLAGS) fft_conv.c $(LDLIBS) -o $@
+
+fft_stream: fft_stream.c fft_fwd.spv fft_inv.spv cmul_ring.spv
+	$(CC) $(CFLAGS) fft_stream.c $(LDLIBS) -o $@
+
+test: all
+	python3 test_conv.py
+	python3 test_stereo.py
+	python3 test_stream.py
+	python3 test_scene.py
+
+clean:
+	rm -f $(BINS) $(SHADERS) *.wav *.raw scene.json
+	rm -rf __pycache__
+
+.PHONY: all test clean

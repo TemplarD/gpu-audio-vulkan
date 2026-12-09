@@ -1,0 +1,156 @@
+# gpu-audio-vulkan
+
+GPU audio DSP on plain **Vulkan compute** — no OpenCL, no vendor SDK, no proprietary
+drivers. FIR convolution, FFT convolution reverb (offline WAV and streaming), and a
+simple 3D scene mixer.
+
+Built for Linux + Mesa/RADV, but the code only uses core Vulkan 1.1 features, so it
+runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
+
+## Features
+
+| Tool | What it does |
+|---|---|
+| `vk_fir` | Direct FIR benchmark: throughput, GFLOPS, realtime stream count |
+| `fft_conv` | WAV→WAV convolution reverb: mono/stereo, any IR length, FFT-based |
+| `fft_stream` | Streaming convolution: raw f32le stdin → stdout, block latency ~10.7 ms |
+| `scene3d.py` | 3D scene: N sources, per-source IR, distance, equal-power pan, ITD |
+
+The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
+FFT size 1024, block 512) with overlap-add.
+
+## Requirements
+
+- Vulkan 1.1 loader + headers (`libvulkan-dev` / `vulkan-headers`)
+- A C compiler and `make`
+- `glslc` (from shaderc) or `glslangValidator` to build the shaders
+- Python 3 + numpy for the test scripts
+
+## Build
+
+```bash
+make            # builds vk_fir, fft_conv, fft_stream and all .spv shaders
+make test       # runs the four validation scripts (needs numpy)
+```
+
+## Usage
+
+### FIR benchmark
+
+```bash
+./vk_fir 512 1048576 20      # taps samples iterations
+```
+
+### Offline convolution reverb
+
+```bash
+./fft_conv input.wav impulse.wav output.wav
+```
+
+Input may be mono or stereo; the IR may be mono (applied to both channels) or
+stereo. Different sample rates are handled by linear IR resampling.
+
+### Streaming (real-time capable)
+
+`fft_stream` reads raw mono float32 from stdin and writes raw float32 to stdout.
+Latency is one block (512 samples ≈ 10.7 ms at 48 kHz) plus GPU time.
+
+```bash
+# file → reverb → file
+ffmpeg -i in.wav -f f32le -ac 1 -ar 48000 - | \
+  ./fft_stream impulse.wav > out.f32le
+ffmpeg -f f32le -ac 1 -ar 48000 -i out.f32le out.wav
+
+# live pipe (ALSA/PipeWire tools handle the buffering)
+arecord -f FLOAT_LE -c 1 -r 48000 | \
+  ./fft_stream impulse.wav | \
+  aplay -f FLOAT_LE -c 1 -r 48000
+```
+
+### 3D scene
+
+```json
+{
+  "output": "scene_out.wav",
+  "listener": [0.0, 0.0],
+  "sources": [
+    {"input": "voice.wav", "ir": "room.wav", "pos": [-3.0, 1.0]},
+    {"input": "rain.wav",  "ir": "room.wav", "pos": [ 2.0, 2.0]}
+  ]
+}
+```
+
+```bash
+python3 scene3d.py scene.json
+```
+
+Each source is convolved on the GPU with its own IR, then attenuated by distance,
+panned with equal-power law, delayed by a simple ITD, and summed to stereo.
+
+## Validation
+
+All tests compare the GPU result against a numpy FFT convolution reference and
+require float32 WAV output.
+
+| Test | Result |
+|---|---|
+| `test_conv.py` — mono 6 s, IR 1 s | SNR **127.2 dB**, exact length |
+| `test_stereo.py` — stereo 6 s, IR 1 s | SNR **125.5 / 127.6 dB** |
+| `test_stream.py` — streaming vs offline | SNR **127.2 dB** |
+| `test_scene.py` — 3 sources | pan balances **+0.72 / −0.72 / 0.00** |
+
+## Benchmarks
+
+Measured on AMD R9 Fury (Fiji, RADV, 4 GB VRAM):
+
+| Workload | Time | Realtime factor |
+|---|---|---|
+| FIR 64 taps | 1309 Msamples/s | 168 GFLOPS |
+| FIR 512 taps | 427 Msamples/s | 437 GFLOPS |
+| FIR 2048 taps | 119 Msamples/s | 489 GFLOPS |
+| 6 s mono, IR 1 s (offline) | 0.047 s | 127× |
+| 6 s stereo, IR 1 s (offline) | 0.093 s | 64× |
+| 6 s mono, IR 3 s (offline) | 0.249 s | 24× |
+| streaming, IR 1 s | 23× realtime | per-block dispatch |
+| 3D scene, 3×6 s, IR 0.8 s | 0.54 s wall | ~11× |
+
+The engine can run alongside other GPU workloads (e.g. an LLM server). There is no
+CU reservation/QoS: during a heavy LLM prefill the audio throughput roughly halves.
+
+## Portability
+
+- Core Vulkan 1.1 compute only: storage buffers, push constants, one compute queue.
+- Shared memory per workgroup: 8 KB (`vec2[1024]`), below Vulkan's guaranteed 16 KB.
+- fp32 only; no fp16, no ray tracing, no extensions required.
+- Tested on RADV (Fiji). Should work on NVIDIA, Intel, mobile Vulkan GPUs; on
+  llvmpipe/lavapipe it runs correctly but far slower.
+
+## Limitations
+
+- `fft_stream` is mono; stereo needs two instances (or extend the shader).
+- No HRTF dataset yet: panning is equal-power + ITD, not binaural filtering.
+- Offline tools use host-visible buffers (simple, but slower than device-local
+  + staging).
+- FFT size is fixed at 1024 (block 512); longer blocks would need a bigger shader
+  and more shared memory.
+
+## Background: AMD TrueAudio
+
+The original AMD TrueAudio (2013) was a dedicated Tensilica HiFi EP DSP inside
+some GCN GPUs. It was used by a handful of games (Thief, Murdered: Soul Suspect,
+Lichdom: Battlemage, Star Citizen) via a Wwise plugin, and AMD retired driver
+support for it in 2016. Its successor, TrueAudio Next, moved the same idea to
+OpenCL compute on GPU cores and was later archived.
+
+On Linux, the DSP is not exposed for discrete GPUs: the kernel's `amdgpu_acp`
+driver only handles APU audio (I2S/PCM), there is no ACP firmware for these
+GPUs, and TrueAudio Next requires an OpenCL runtime. See `docs/trueaudio.md`
+for the full investigation and what programming the DSP would require.
+
+This project implements the practical alternative: the same class of audio DSP
+(FFT/FIR convolution, mixing, spatialization) on GPU cores, but through Vulkan
+instead of OpenCL, and on Linux.
+
+## License
+
+MIT — see `LICENSE`.

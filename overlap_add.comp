@@ -1,0 +1,21 @@
+#version 450
+// Overlap-add: out[b*B+i] = Y[b][i] + Y[b-1][B+i]
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer Y { vec2 y[]; } yb;   // blocks*FFT_N
+layout(binding = 1) writeonly buffer O { float o[]; } ob; // blocks*B
+
+layout(push_constant) uniform PC { uint blocks; } pc;
+
+#define FFT_N 1024u
+#define B 512u
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.blocks * B) return;
+    uint b = idx / B;
+    uint i = idx - b * B;
+    float v = yb.y[b * FFT_N + i].x;
+    if (b > 0u) v += yb.y[(b - 1u) * FFT_N + B + i].x;
+    ob.o[idx] = v;
+}

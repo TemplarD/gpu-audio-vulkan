@@ -1,0 +1,27 @@
+#version 450
+// Ring-buffer frequency-domain accumulation for streaming convolution.
+// A[bin] = sum_p Xring[(head + parts - p) % parts][bin] * H[p][bin]
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer X { vec2 x[]; } xb;   // parts*FFT_N
+layout(binding = 1) readonly buffer H { vec2 h[]; } hb;   // parts*FFT_N
+layout(binding = 2) writeonly buffer A { vec2 a[]; } ab;  // FFT_N
+
+layout(push_constant) uniform PC { uint parts; uint head; } pc;
+
+#define FFT_N 1024u
+
+vec2 cmul(vec2 p, vec2 q) {
+    return vec2(p.x * q.x - p.y * q.y, p.x * q.y + p.y * q.x);
+}
+
+void main() {
+    uint bin = gl_GlobalInvocationID.x;
+    if (bin >= FFT_N) return;
+    vec2 acc = vec2(0.0);
+    for (uint p = 0u; p < pc.parts; ++p) {
+        uint slot = (pc.head + pc.parts - p) % pc.parts;
+        acc += cmul(xb.x[slot * FFT_N + bin], hb.h[p * FFT_N + bin]);
+    }
+    ab.a[bin] = acc;
+}

@@ -1,0 +1,29 @@
+#version 450
+// Frequency-domain accumulation: A[b,bin] = sum_p X[b-p,bin] * H[p,bin]
+layout(local_size_x = 256) in;
+
+layout(binding = 0) readonly buffer X { vec2 x[]; } xb;   // blocks*FFT_N
+layout(binding = 1) readonly buffer H { vec2 h[]; } hb;   // parts*FFT_N
+layout(binding = 2) writeonly buffer A { vec2 a[]; } ab;  // blocks*FFT_N
+
+layout(push_constant) uniform PC { uint blocks; uint parts; } pc;
+
+#define FFT_N 1024u
+
+vec2 cmul(vec2 p, vec2 q) {
+    return vec2(p.x * q.x - p.y * q.y, p.x * q.y + p.y * q.x);
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.blocks * FFT_N) return;
+    uint b = idx / FFT_N;
+    uint bin = idx - b * FFT_N;
+
+    vec2 acc = vec2(0.0);
+    uint lim = min(pc.parts, b + 1u);
+    for (uint p = 0u; p < lim; ++p) {
+        acc += cmul(xb.x[(b - p) * FFT_N + bin], hb.h[p * FFT_N + bin]);
+    }
+    ab.a[idx] = acc;
+}
