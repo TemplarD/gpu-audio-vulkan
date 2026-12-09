@@ -14,7 +14,9 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 | `vk_fir` | Direct FIR benchmark: throughput, GFLOPS, realtime stream count |
 | `fft_conv` | WAV→WAV convolution reverb: mono/stereo, any IR length, FFT-based |
 | `fft_stream` | Streaming convolution: raw f32le stdin → stdout, block latency ~10.7 ms |
+| `fft_live` | Native ALSA capture → GPU reverb → ALSA playback (dlopen, no dev headers) |
 | `scene3d.py` | 3D scene: N sources, per-source IR, distance, equal-power pan, ITD |
+| `gui.py` | Tkinter control panel: IR, mix/gain, devices, meters, virtual sink |
 
 The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
 FFT size 1024, block 512) with overlap-add.
@@ -89,6 +91,45 @@ python3 scene3d.py scene.json
 
 Each source is convolved on the GPU with its own IR, then attenuated by distance,
 panned with equal-power law, delayed by a simple ITD, and summed to stereo.
+
+## Native system audio (Linux)
+
+### ALSA (microphone/line → speakers)
+
+`fft_live` opens ALSA devices directly through `dlopen("libasound.so.2")`, so no
+`libasound-dev` package is needed:
+
+```bash
+./fft_live --ir room.wav                      # default capture -> default playback
+./fft_live --ir room.wav --capture default --playback default --mix 0.7 --gain 1.2
+./fft_live --ir room.wav --tone 440           # test tone instead of capture
+```
+
+### PipeWire virtual sink (system-wide)
+
+`scripts/gpu-reverb.sh` creates a null sink named **GPU Reverb**. Select it as the
+output device in any application; the monitor is captured, processed on the GPU
+and played to the default sink:
+
+```bash
+scripts/gpu-reverb.sh start      # create the sink
+# apps -> GPU Reverb
+pw-record --target gpu_reverb --properties 'stream.capture.sink=true' \
+  --rate 48000 --channels 1 --format f32 - | \
+  ./fft_stream room.wav --status | \
+  pw-play --rate 48000 --channels 1 --format f32 -
+scripts/gpu-reverb.sh stop       # remove the sink
+```
+
+### GUI
+
+```bash
+python3 gui.py
+```
+
+The panel selects the IR, mix/gain, mode (PipeWire virtual sink or ALSA devices),
+starts/stops processing and shows input/output RMS meters. In PipeWire mode it
+creates the virtual sink for you and feeds `pw-record → fft_stream → pw-play`.
 
 ## Validation
 

@@ -3,6 +3,7 @@
 vk_fir
 fft_conv
 fft_stream
+fft_live
 *.raw
 test_in.wav
 test_ir.wav

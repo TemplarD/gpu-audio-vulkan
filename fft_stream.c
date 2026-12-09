@@ -119,9 +119,17 @@ static void write_set(VkDevice dev, VkDescriptorSet set, VkBuffer b0, VkDeviceSi
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav < in.f32le > out.f32le\n", argv[0]); return 1; }
+    if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav [--status] [--mix 0..1] [--gain x] < in.f32le > out.f32le\n", argv[0]); return 1; }
+    const char *ir_path = argv[1];
+    double mix = 1.0, gain = 1.0;
+    int status = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--status")) status = 1;
+        else if (!strcmp(argv[i], "--mix") && i + 1 < argc) mix = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
+    }
     Wav ir;
-    if (read_wav(argv[1], &ir)) { fprintf(stderr, "bad IR wav\n"); return 1; }
+    if (read_wav(ir_path, &ir)) { fprintf(stderr, "bad IR wav\n"); return 1; }
     const long parts = (ir.frames + BLK - 1) / BLK;
     fprintf(stderr, "IR: %ld frames @ %d Hz, %ld partitions; block=%d (%.1f ms)\n",
             ir.frames, ir.rate, parts, BLK, 1000.0 * BLK / ir.rate);
@@ -225,6 +233,7 @@ int main(int argc, char **argv) {
     long head = 0;                                // текущий слот в ринге
     double t_start = now_ms();
     long blocks_done = 0;
+    double stat_in = 0.0, stat_out = 0.0;
     float inbuf[BLK];
     size_t got;
     int flush = 0, flush_left = 0;
@@ -279,13 +288,22 @@ int main(int argc, char **argv) {
         const float *y = (const float *)bY.ptr;   // vec2: Re,Im
         float out[BLK];
         for (int i = 0; i < BLK; i++) {
-            out[i] = y[2 * i] + tail[i];
+            float wet = y[2 * i] + tail[i];
             tail[i] = y[2 * (BLK + i)];
+            out[i] = (float)(gain * (mix * wet + (1.0 - mix) * inbuf[i]));
+            stat_in += inbuf[i] * inbuf[i];
+            stat_out += out[i] * out[i];
         }
         fwrite(out, 4, BLK, stdout);
         fflush(stdout);
         head = (head + 1) % parts;
         blocks_done++;
+        if (status && blocks_done % 8 == 0) {
+            fprintf(stderr, "STATUS %.5f %.5f\n",
+                    sqrt(stat_in / (8.0 * BLK)), sqrt(stat_out / (8.0 * BLK)));
+            fflush(stderr);
+            stat_in = stat_out = 0.0;
+        }
     }
     double dt = (now_ms() - t_start) / 1e3;
     fprintf(stderr, "done: %ld blocks, %.2f s wall, block=%.1f ms → %.1fx realtime\n",

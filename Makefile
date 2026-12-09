@@ -4,7 +4,7 @@ GLSL    ?= glslc
 LDLIBS  ?= -lvulkan -lm
 
 SHADERS = fir.spv fft_fwd.spv fft_inv.spv cmul_accum.spv cmul_ring.spv overlap_add.spv
-BINS    = vk_fir fft_conv fft_stream
+BINS    = vk_fir fft_conv fft_stream fft_live
 
 all: $(BINS)
 
@@ -19,6 +19,9 @@ fft_conv: fft_conv.c fft_fwd.spv fft_inv.spv cmul_accum.spv overlap_add.spv
 
 fft_stream: fft_stream.c fft_fwd.spv fft_inv.spv cmul_ring.spv
 	$(CC) $(CFLAGS) fft_stream.c $(LDLIBS) -o $@
+
+fft_live: fft_live.c fft_fwd.spv fft_inv.spv cmul_ring.spv
+	$(CC) $(CFLAGS) fft_live.c $(LDLIBS) -ldl -o $@
 
 test: all
 	python3 test_conv.py
