@@ -14,7 +14,7 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 make
 
 mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$CONF" "$UNITDIR" "$APPS"
-cp vk_fir fft_conv fft_stream fft_live *.spv gui.py "$LIB/"
+cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py "$LIB/"
 cp scripts/*.sh "$LIB/scripts/"
 chmod +x "$LIB/scripts/"*.sh "$LIB/fft_stream" "$LIB/fft_live" "$LIB/fft_conv" "$LIB/vk_fir"
 
@@ -65,9 +65,12 @@ case "\${1:-status}" in
 esac
 EOF
 
+# GUI wrapper — system python3 has PyGObject (python3-gi), Hermes venv does not
+PY=/usr/bin/python3
+if ! "$PY" -c 'import gi' 2>/dev/null; then PY=python3; fi
 cat > "$BIN/gpu-reverb-gui" <<EOF
 #!/usr/bin/env bash
-cd "$LIB" && exec python3 gui.py
+cd "$LIB" && exec $PY gui.py
 EOF
 chmod +x "$BIN/gpu-reverb" "$BIN/gpu-reverb-gui"
 

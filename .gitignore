@@ -23,3 +23,6 @@ st2_in.wav
 st2_ir.wav
 scene.json
 __pycache__/
+scene_map.svg
+scene_map.png
+st2_*.wav

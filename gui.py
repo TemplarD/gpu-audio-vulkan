@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""GPU Reverb — control panel (Tkinter).
+#!/usr/bin/python3
+"""GPU Reverb — GTK3 control panel.
 
 Modes:
   * PipeWire: creates a virtual sink "GPU Reverb"; apps output to it, the audio
@@ -9,8 +9,10 @@ Modes:
 
 Meters show input/output RMS reported by the engine (STATUS lines on stderr).
 """
-import os, subprocess, sys, threading, queue, tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+import os, subprocess, threading, queue
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, GLib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.join(HERE, 'fft_stream')
@@ -18,100 +20,128 @@ LIVE = os.path.join(HERE, 'fft_live')
 SINK_SH = os.path.join(HERE, 'scripts', 'gpu-reverb.sh')
 RATE = 48000
 
-class App:
-    def __init__(self, root):
-        self.root = root
+
+class App(Gtk.Window):
+    def __init__(self):
+        super().__init__(title='GPU Reverb')
+        self.set_default_size(760, 620)
+        self.set_border_width(10)
         self.procs = []
-        self.reader = None
         self.running = False
         self.q = queue.Queue()
-        root.title('GPU Reverb')
-        root.geometry('720x560')
 
-        frm = ttk.Frame(root, padding=10)
-        frm.pack(fill='both', expand=True)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.add(outer)
 
         # mode
-        row = ttk.Frame(frm); row.pack(fill='x', pady=4)
-        ttk.Label(row, text='Режим:').pack(side='left')
-        self.mode = tk.StringVar(value='pipewire')
-        ttk.Radiobutton(row, text='PipeWire (виртуальный sink)', variable=self.mode,
-                        value='pipewire', command=self.update_mode).pack(side='left', padx=6)
-        ttk.Radiobutton(row, text='ALSA (микрофон → колонки)', variable=self.mode,
-                        value='alsa', command=self.update_mode).pack(side='left', padx=6)
+        row = Gtk.Box(spacing=8)
+        outer.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label='Режим:'), False, False, 0)
+        self.mode = Gtk.ComboBoxText()
+        self.mode.append('pipewire', 'PipeWire (виртуальный sink)')
+        self.mode.append('alsa', 'ALSA (микрофон → колонки)')
+        self.mode.set_active_id('pipewire')
+        self.mode.connect('changed', self.on_mode_changed)
+        row.pack_start(self.mode, False, False, 0)
 
-        # IR file
-        row = ttk.Frame(frm); row.pack(fill='x', pady=4)
-        ttk.Label(row, text='Импульс (IR):').pack(side='left')
-        self.ir = tk.StringVar(value=os.path.join(HERE, 'test_ir.wav'))
-        ttk.Entry(row, textvariable=self.ir).pack(side='left', fill='x', expand=True, padx=6)
-        ttk.Button(row, text='Выбрать…', command=self.pick_ir).pack(side='left')
+        # IR
+        row = Gtk.Box(spacing=8)
+        outer.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label='Импульс (IR):'), False, False, 0)
+        self.ir = Gtk.FileChooserButton(title='Импульсный отклик',
+                                        action=Gtk.FileChooserAction.OPEN)
+        f = Gtk.FileFilter(); f.set_name('WAV'); f.add_pattern('*.wav')
+        self.ir.add_filter(f)
+        default_ir = os.path.join(HERE, 'test_ir.wav')
+        if os.path.exists(default_ir):
+            self.ir.set_filename(default_ir)
+        row.pack_start(self.ir, True, True, 0)
 
-        # devices (ALSA mode)
-        self.dev_frame = ttk.LabelFrame(frm, text='ALSA-устройства')
-        self.dev_frame.pack(fill='x', pady=4)
-        r1 = ttk.Frame(self.dev_frame); r1.pack(fill='x', pady=2)
-        ttk.Label(r1, text='Захват:').pack(side='left')
-        self.cap = tk.StringVar(value='default')
-        self.cap_box = ttk.Combobox(r1, textvariable=self.cap, width=30)
-        self.cap_box.pack(side='left', padx=6)
-        ttk.Button(r1, text='↻', width=3, command=self.refresh_devices).pack(side='left')
-        r2 = ttk.Frame(self.dev_frame); r2.pack(fill='x', pady=2)
-        ttk.Label(r2, text='Вывод:').pack(side='left')
-        self.play = tk.StringVar(value='default')
-        self.play_box = ttk.Combobox(r2, textvariable=self.play, width=30)
-        self.play_box.pack(side='left', padx=6)
-        self.refresh_devices()
+        # devices
+        self.dev_box = Gtk.Frame(label='ALSA-устройства')
+        outer.pack_start(self.dev_box, False, False, 0)
+        grid = Gtk.Grid(column_spacing=8, row_spacing=4, margin=6)
+        self.dev_box.add(grid)
+        grid.attach(Gtk.Label(label='Захват:'), 0, 0, 1, 1)
+        self.cap = Gtk.ComboBoxText()
+        grid.attach(self.cap, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label='Вывод:'), 0, 1, 1, 1)
+        self.play = Gtk.ComboBoxText()
+        grid.attach(self.play, 1, 1, 1, 1)
+        btn = Gtk.Button(label='↻')
+        btn.connect('clicked', lambda *_: self.refresh_devices())
+        grid.attach(btn, 2, 0, 1, 2)
 
         # mix/gain
-        r = ttk.Frame(frm); r.pack(fill='x', pady=4)
-        ttk.Label(r, text='Сухой/влажный:').pack(side='left')
-        self.mix = tk.DoubleVar(value=1.0)
-        ttk.Scale(r, from_=0.0, to=1.0, variable=self.mix, length=160).pack(side='left', padx=6)
-        ttk.Label(r, text='Усиление:').pack(side='left', padx=(12, 0))
-        self.gain = tk.DoubleVar(value=1.0)
-        ttk.Scale(r, from_=0.0, to=3.0, variable=self.gain, length=160).pack(side='left', padx=6)
+        grid = Gtk.Grid(column_spacing=8, row_spacing=4)
+        outer.pack_start(grid, False, False, 0)
+        grid.attach(Gtk.Label(label='Сухой/влажный:'), 0, 0, 1, 1)
+        self.mix = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.01)
+        self.mix.set_value(0.8); self.mix.set_size_request(200, -1)
+        self.mix.set_draw_value(True)
+        grid.attach(self.mix, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label='Усиление:'), 0, 1, 1, 1)
+        self.gain = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 3.0, 0.01)
+        self.gain.set_value(1.0); self.gain.set_size_request(200, -1)
+        self.gain.set_draw_value(True)
+        grid.attach(self.gain, 1, 1, 1, 1)
 
         # buttons
-        r = ttk.Frame(frm); r.pack(fill='x', pady=8)
-        self.start_btn = ttk.Button(r, text='▶ Старт', command=self.start)
-        self.start_btn.pack(side='left')
-        self.stop_btn = ttk.Button(r, text='■ Стоп', command=self.stop, state='disabled')
-        self.stop_btn.pack(side='left', padx=6)
-        self.sink_btn = ttk.Button(r, text='Виртуальный sink: вкл', command=self.toggle_sink)
-        self.sink_btn.pack(side='left', padx=6)
-        self.status = ttk.Label(r, text='остановлено')
-        self.status.pack(side='left', padx=10)
+        row = Gtk.Box(spacing=6)
+        outer.pack_start(row, False, False, 0)
+        self.start_btn = Gtk.Button(label='▶ Старт')
+        self.start_btn.connect('clicked', lambda *_: self.start())
+        row.pack_start(self.start_btn, False, False, 0)
+        self.stop_btn = Gtk.Button(label='■ Стоп')
+        self.stop_btn.connect('clicked', lambda *_: self.stop())
+        self.stop_btn.set_sensitive(False)
+        row.pack_start(self.stop_btn, False, False, 0)
+        self.sink_btn = Gtk.Button(label='Виртуальный sink: выкл')
+        self.sink_btn.connect('clicked', lambda *_: self.toggle_sink())
+        row.pack_start(self.sink_btn, False, False, 0)
+        self.status = Gtk.Label(label='остановлено')
+        row.pack_start(self.status, False, False, 10)
 
         # meters
-        mf = ttk.LabelFrame(frm, text='Уровни')
-        mf.pack(fill='x', pady=4)
-        self.canvas = tk.Canvas(mf, height=56, bg='#111', highlightthickness=0)
-        self.canvas.pack(fill='x', padx=6, pady=6)
-        self.bar_in = self.canvas.create_rectangle(4, 8, 4, 22, fill='#3af')
-        self.bar_out = self.canvas.create_rectangle(4, 32, 4, 46, fill='#f80')
-        self.canvas.create_text(6, 4, text='in', anchor='nw', fill='#9cf')
-        self.canvas.create_text(6, 28, text='out', anchor='nw', fill='#fc9')
-        self.meter_w = 600
+        frame = Gtk.Frame(label='Уровни')
+        outer.pack_start(frame, False, False, 0)
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=6)
+        frame.add(vbox)
+        self.meter_in = Gtk.LevelBar.new_for_interval(0.0, 1.0)
+        self.meter_out = Gtk.LevelBar.new_for_interval(0.0, 1.0)
+        for m in (self.meter_in, self.meter_out):
+            m.set_size_request(-1, 18)
+        r = Gtk.Box(spacing=8); vbox.pack_start(r, False, False, 0)
+        r.pack_start(Gtk.Label(label='in'), False, False, 0); r.pack_start(self.meter_in, True, True, 0)
+        r = Gtk.Box(spacing=8); vbox.pack_start(r, False, False, 0)
+        r.pack_start(Gtk.Label(label='out'), False, False, 0); r.pack_start(self.meter_out, True, True, 0)
 
         # log
-        self.log = tk.Text(frm, height=8, bg='#111', fg='#ccc', insertbackground='#ccc')
-        self.log.pack(fill='both', expand=True, pady=4)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        sw.set_size_request(-1, 140)
+        outer.pack_start(sw, True, True, 0)
+        self.logbuf = Gtk.TextBuffer()
+        tv = Gtk.TextView(buffer=self.logbuf)
+        tv.set_editable(False)
+        tv.set_monospace(True)
+        sw.add(tv)
 
-        root.protocol('WM_DELETE_WINDOW', self.on_close)
-        self.update_mode()
+        self.refresh_devices()
+        self.on_mode_changed(self.mode)
         self.refresh_sink_label()
-        self.root.after(100, self.poll_queue)
+        self.connect('destroy', lambda *_: self.cleanup())
+        GLib.timeout_add(100, self.poll_queue)
 
     # ---------- helpers ----------
     def say(self, text):
-        self.log.insert('end', text.rstrip() + '\n')
-        self.log.see('end')
+        end = self.logbuf.get_end_iter()
+        self.logbuf.insert(end, text.rstrip() + '\n')
 
-    def pick_ir(self):
-        p = filedialog.askopenfilename(title='Импульсный отклик', filetypes=[('WAV', '*.wav'), ('Все', '*')])
-        if p:
-            self.ir.set(p)
+    def on_mode_changed(self, combo):
+        alsa = combo.get_active_id() == 'alsa'
+        self.dev_box.set_sensitive(alsa)
+        self.sink_btn.set_sensitive(not alsa)
 
     def refresh_devices(self):
         def names(cmd):
@@ -126,15 +156,15 @@ class App:
                         continue
                     res.append(line.strip())
             return ['default'] + res[:40]
-        self.cap_box['values'] = names(['arecord', '-L'])
-        self.play_box['values'] = names(['aplay', '-L'])
 
-    def update_mode(self):
-        # устройства нужны только в ALSA-режиме; в PipeWire они не используются
-        state = 'normal' if self.mode.get() == 'alsa' else 'disabled'
-        for w in (self.cap_box, self.play_box):
-            w.configure(state=state)
-        self.sink_btn.configure(state='normal' if self.mode.get() == 'pipewire' else 'disabled')
+        self.cap.remove_all()
+        for n in names(['arecord', '-L']):
+            self.cap.append_text(n)
+        self.cap.set_active(0)
+        self.play.remove_all()
+        for n in names(['aplay', '-L']):
+            self.play.append_text(n)
+        self.play.set_active(0)
 
     def sink_running(self):
         try:
@@ -143,7 +173,7 @@ class App:
             return False
 
     def refresh_sink_label(self):
-        self.sink_btn.configure(text='Виртуальный sink: ' + ('вкл' if self.sink_running() else 'выкл'))
+        self.sink_btn.set_label('Виртуальный sink: ' + ('вкл' if self.sink_running() else 'выкл'))
 
     def toggle_sink(self):
         cmd = 'stop' if self.sink_running() else 'start'
@@ -151,15 +181,18 @@ class App:
         self.say(r.stdout.strip() or r.stderr.strip())
         self.refresh_sink_label()
 
+    def ir_path(self):
+        return self.ir.get_filename()
+
     # ---------- run ----------
     def start(self):
         if self.running:
             return
-        ir = self.ir.get()
-        if not os.path.exists(ir):
-            messagebox.showerror('GPU Reverb', 'IR-файл не найден')
+        ir = self.ir_path()
+        if not ir or not os.path.exists(ir):
+            self.say('IR-файл не найден')
             return
-        if self.mode.get() == 'pipewire':
+        if self.mode.get_active_id() == 'pipewire':
             if not self.sink_running():
                 self.toggle_sink()
             self.run_pipewire(ir)
@@ -174,8 +207,8 @@ class App:
                  '--rate', str(RATE), '--channels', '2', '--format', 'f32', '-'],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             eng = subprocess.Popen(
-                [ENGINE, ir, '--channels', '2', '--status', '--mix', f'{self.mix.get():.3f}',
-                 '--gain', f'{self.gain.get():.3f}'],
+                [ENGINE, ir, '--channels', '2', '--status',
+                 '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}'],
                 stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             rec.stdout.close()
             play = subprocess.Popen(
@@ -183,31 +216,32 @@ class App:
                 stdin=eng.stdout, stderr=subprocess.DEVNULL)
             eng.stdout.close()
         except FileNotFoundError as e:
-            messagebox.showerror('GPU Reverb', f'не найден: {e.filename}')
+            self.say(f'не найден: {e.filename}')
             return
         self.procs = [rec, eng, play]
         self.running = True
-        self.start_btn.configure(state='disabled')
-        self.stop_btn.configure(state='normal')
-        self.status.configure(text='работает (PipeWire)')
+        self.start_btn.set_sensitive(False)
+        self.stop_btn.set_sensitive(True)
+        self.status.set_label('работает (PipeWire)')
         self.say('PipeWire: apps → GPU Reverb → fft_stream → default sink')
         self.start_reader(eng)
 
     def run_alsa(self, ir):
-        args = [LIVE, '--ir', ir, '--capture', self.cap.get() or 'default',
-                '--playback', self.play.get() or 'default',
-                '--mix', f'{self.mix.get():.3f}', '--gain', f'{self.gain.get():.3f}']
+        args = [LIVE, '--ir', ir,
+                '--capture', self.cap.get_active_text() or 'default',
+                '--playback', self.play.get_active_text() or 'default',
+                '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}']
         try:
             p = subprocess.Popen(args, stderr=subprocess.PIPE)
         except FileNotFoundError:
-            messagebox.showerror('GPU Reverb', 'fft_live не собран (make)')
+            self.say('fft_live не собран (make)')
             return
         self.procs = [p]
         self.running = True
-        self.start_btn.configure(state='disabled')
-        self.stop_btn.configure(state='normal')
-        self.status.configure(text='работает (ALSA)')
-        self.say(f'ALSA: {self.cap.get()} → {self.play.get()}')
+        self.start_btn.set_sensitive(False)
+        self.stop_btn.set_sensitive(True)
+        self.status.set_label('работает (ALSA)')
+        self.say(f'ALSA: {self.cap.get_active_text()} → {self.play.get_active_text()}')
         self.start_reader(p)
 
     def start_reader(self, proc):
@@ -230,27 +264,22 @@ class App:
             while True:
                 item = self.q.get_nowait()
                 if item[0] == 'status':
-                    self.set_meters(item[1], item[2])
+                    self.meter_in.set_value(min(1.0, item[1]))
+                    self.meter_out.set_value(min(1.0, item[2]))
                 elif item[0] == 'log':
                     self.say(item[1])
                 elif item[0] == 'done':
                     self.finished()
         except queue.Empty:
             pass
-        self.root.after(100, self.poll_queue)
-
-    def set_meters(self, a, b):
-        for bar, val in ((self.bar_in, a), (self.bar_out, b)):
-            w = max(2, min(1.0, val) * self.meter_w)
-            x0, y0, x1, y1 = self.canvas.coords(bar)
-            self.canvas.coords(bar, x0, y0, x0 + w, y1)
+        return True
 
     def finished(self):
         if self.running:
             self.say('движок завершился')
-        self.cleanup_procs()
+        self.cleanup()
 
-    def cleanup_procs(self):
+    def cleanup(self):
         for p in self.procs:
             try:
                 if p.poll() is None:
@@ -265,22 +294,20 @@ class App:
                 except Exception: pass
         self.procs = []
         self.running = False
-        self.start_btn.configure(state='normal')
-        self.stop_btn.configure(state='disabled')
-        self.status.configure(text='остановлено')
+        self.start_btn.set_sensitive(True)
+        self.stop_btn.set_sensitive(False)
+        self.status.set_label('остановлено')
 
     def stop(self):
-        self.cleanup_procs()
+        self.cleanup()
         self.refresh_sink_label()
 
-    def on_close(self):
-        self.cleanup_procs()
-        self.root.destroy()
 
 def main():
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    app = App()
+    app.show_all()
+    Gtk.main()
+
 
 if __name__ == '__main__':
     main()

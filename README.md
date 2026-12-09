@@ -16,7 +16,8 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 | `fft_stream` | Streaming convolution: raw f32le stdin → stdout, mono or stereo, block latency ~10.7 ms |
 | `fft_live` | Native ALSA capture → GPU reverb → ALSA playback (dlopen, no dev headers) |
 | `scene3d.py` | 3D scene: N sources, per-source IR, distance, equal-power pan, ITD |
-| `gui.py` | Tkinter control panel: IR, mix/gain, devices, meters, virtual sink |
+| `scene_viz.py` | Top-down SVG map of a scene: distances, azimuths, gains, ITD |
+| `gui.py` | GTK3 control panel: IR, mix/gain, devices, meters, virtual sink |
 
 The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
 FFT size 1024, block 512) with overlap-add.
@@ -87,10 +88,12 @@ A source may use a single `ir` (applied to both channels) or per-ear `ir_l`/`ir_
 
 ```bash
 python3 scene3d.py scene.json
+python3 scene_viz.py scene.json scene_map.svg   # top-down map + gains/ITD table
 ```
 
 Each source is convolved on the GPU with its own IR, then attenuated by distance,
 panned with equal-power law, delayed by a simple ITD, and summed to stereo.
+See `docs/positional-audio.md` for authoring, HRTF datasets and visualisation.
 
 ## Install (Linux)
 
@@ -145,7 +148,10 @@ creates the virtual sink for you and feeds `pw-record → fft_stream → pw-play
 ## Windows
 
 The DSP engine is portable Vulkan/C code; only the audio I/O layer changes
-(WASAPI instead of ALSA/PipeWire). See `docs/windows.md` for a concrete port plan.
+(WASAPI instead of ALSA/PipeWire). `win/` contains a compile-checked WASAPI
+front-end (`fft_wasapi.c` + `wasapi.c`), with device selection, virtual-cable
+support, build files and a Tkinter GUI (`win/gui_win.py`). See
+`docs/windows.md` and `win/README.md`.
 
 ## Validation
 

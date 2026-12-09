@@ -11,8 +11,14 @@
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#else
 #include <time.h>
 #include <unistd.h>
+#endif
 #include <vulkan/vulkan.h>
 
 #define FFT_N 1024
@@ -23,8 +29,15 @@
     fprintf(stderr, "Vulkan error %d at %s:%d\n", _r, __FILE__, __LINE__); exit(1); } } while (0)
 
 static double now_ms(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
+#else
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#endif
 }
 
 // ---------- WAV (IR) ----------
@@ -125,6 +138,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
     }
     if (channels < 1 || channels > MAXCH) { fprintf(stderr, "channels must be 1 or 2\n"); return 1; }
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
 
     Wav ir;
     if (read_wav(ir_path, &ir)) { fprintf(stderr, "bad IR wav\n"); return 1; }
