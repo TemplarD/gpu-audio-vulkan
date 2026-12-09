@@ -105,10 +105,11 @@ gpu-reverb start|stop|status # control it now
 ```
 
 `install.sh` puts binaries and shaders into `~/.local/lib/gpu-audio`, creates a
-default IR, writes `~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`,
-`GAIN`, `LATENCY`), installs the `gpu-reverb.service` user unit and a desktop
-entry. The daemon creates the “GPU Reverb” sink, captures its monitor, processes
-stereo on the GPU and plays to the default sink.
+default IR and six example IRs in `~/.local/share/gpu-audio/irs/`, writes
+`~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`, `GAIN`, `LATENCY`),
+installs the `gpu-reverb.service` user unit and a desktop entry. The daemon
+creates the “GPU Reverb” sink, captures its monitor, processes stereo on the GPU
+and plays to the default sink. See `docs/irs.md` for IR basics and recipes.
 
 ## Native system audio (Linux)
 

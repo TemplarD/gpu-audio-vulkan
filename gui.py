@@ -20,6 +20,64 @@ LIVE = os.path.join(HERE, 'fft_live')
 SINK_SH = os.path.join(HERE, 'scripts', 'gpu-reverb.sh')
 RATE = 48000
 
+HELP_TEXT = """GPU Reverb — краткая справка
+
+ЧТО ТАКОЕ IR (импульсный отклик)
+IR — это «отпечаток» помещения или устройства: короткий звук, записанный в комнате
+(хлопок, выстрел, свип), либо синтетический сигнал затухания. Свёртка вашего
+аудио с IR добавляет те же отражения — так работает convolution reverb.
+Длина IR ≈ размер/гулкость помещения: 0.3–0.5 с — маленькая комната,
+1–1.5 с — студия/пластина, 2–4 с — зал/собор.
+
+ПРЕСЕТЫ (список «Примеры IR»)
+  small_room   0.45 с — маленькая комната, ясный звук
+  medium_room  1.0 с  — универсальная студия
+  large_hall   2.5 с  — большой зал, гулкость
+  cathedral    4.0 с  — собор, очень длинный хвост
+  plate        1.2 с  — плотная яркая пластина (вокал)
+  slapback     0.35 с — короткое эхо (гитара/вокал)
+«Папка IR» открывает каталог с файлами; можно подложить свои WAV.
+Подробный гайд — docs/irs.md в репозитории.
+
+РЕЖИМЫ
+  PipeWire — системный звук: создаётся виртуальный выход «GPU Reverb».
+             Выберите его в GNOME/приложении как устройство вывода — всё, что
+             играет, проходит через GPU-реверб и уходит в обычные колонки.
+  ALSA     — захват с микрофона/линии и вывод на выбранное устройство.
+             Для системного звука используйте PipeWire-режим.
+
+РУЧКИ
+  Сухой/влажный — 0 = только исходный звук, 1 = только реверб.
+                  Начните с 0.25–0.4, чтобы эффект не «съел» речь.
+  Усиление       — общий уровень после смешивания; следите за метром out,
+                  чтобы не было клиппинга (полная шкала = 1.0).
+  Уровни in/out  — RMS входа и выхода; out не должен постоянно упираться в 1.0.
+  LATENCY (в ~/.config/gpu-reverb/config) — буферизация pw-record/pw-play,
+                  по умолчанию 20 мс; меньше = отзывчивее, но риск щелчков.
+
+КАК СДЕЛАТЬ СВОЙ IR
+  1) Запись в комнате: сыграйте короткий свип (или хлопок), запишите его,
+     затем деконволюцией получите IR. Инструменты: Reaper/Ardour + плагин
+     деконволюции, sox, python (scipy.signal).
+  2) Синтетика: python3 gen_irs.py my_irs — сгенерирует набор примеров;
+     меняйте длину/затухание/фильтр в PRESETS.
+  3) Библиотеки: OpenAIR, EchoThief, IRCAM, Voxengo — готовые IR комнат и залов.
+  4) HRTF для наушников: CIPIC / MIT KEMAR (пара ir_l/ir_r) — используйте в
+     scene3d.py для позиционного звука.
+Файлы — WAV, лучше 48 кГц, моно или стерео; громкость IR не должна клиппировать.
+
+НАСТРОЙКИ ПОД ЗАДАЧИ
+  Речь/подкаст: medium_room или plate, mix 0.2–0.3, gain 1.0.
+  Музыка/вокал: plate 1.2 с, mix 0.3–0.4.
+  Атмосфера/зал: large_hall или cathedral, mix 0.4–0.6.
+  Гитара: slapback или small_room, mix 0.25–0.35.
+  Кино/игра: medium_room + позиционная сцена (scene3d.py) для источников.
+
+ОГРАНИЧЕНИЯ
+  Сейчас нет эквалайзера, пред-задержки и модуляции; регуляторы — IR, mix, gain.
+  ALSA-режим моно; PipeWire-тракт стерео. Позиционный звук — офлайн-сцена.
+"""
+
 
 class App(Gtk.Window):
     def __init__(self):
@@ -56,6 +114,17 @@ class App(Gtk.Window):
         if os.path.exists(default_ir):
             self.ir.set_filename(default_ir)
         row.pack_start(self.ir, True, True, 0)
+
+        # IR presets
+        row = Gtk.Box(spacing=8)
+        outer.pack_start(row, False, False, 0)
+        row.pack_start(Gtk.Label(label='Примеры IR:'), False, False, 0)
+        self.presets = Gtk.ComboBoxText()
+        self.presets.connect('changed', self.on_preset_changed)
+        row.pack_start(self.presets, True, True, 0)
+        b = Gtk.Button(label='Папка IR')
+        b.connect('clicked', lambda *_: self.open_ir_folder())
+        row.pack_start(b, False, False, 0)
 
         # devices
         self.dev_box = Gtk.Frame(label='ALSA-устройства')
@@ -101,6 +170,9 @@ class App(Gtk.Window):
         row.pack_start(self.sink_btn, False, False, 0)
         self.status = Gtk.Label(label='остановлено')
         row.pack_start(self.status, False, False, 10)
+        help_btn = Gtk.Button(label='? Справка')
+        help_btn.connect('clicked', lambda *_: self.show_help())
+        row.pack_start(help_btn, False, False, 6)
 
         # meters
         frame = Gtk.Frame(label='Уровни')
@@ -128,6 +200,7 @@ class App(Gtk.Window):
         sw.add(tv)
 
         self.refresh_devices()
+        self.populate_presets()
         self.on_mode_changed(self.mode)
         self.refresh_sink_label()
         self.connect('destroy', lambda *_: self.cleanup())
@@ -165,6 +238,68 @@ class App(Gtk.Window):
         for n in names(['aplay', '-L']):
             self.play.append_text(n)
         self.play.set_active(0)
+
+    def ir_dirs(self):
+        cands = [os.path.join(HERE, 'irs'),
+                 os.path.join(HERE, '..', '..', 'share', 'gpu-audio', 'irs'),
+                 os.path.expanduser('~/.local/share/gpu-audio/irs')]
+        out = []
+        for c in cands:
+            c = os.path.abspath(c)
+            if os.path.isdir(c) and c not in out:
+                out.append(c)
+        return out
+
+    def populate_presets(self):
+        self.presets.remove_all()
+        found = []
+        for d in self.ir_dirs():
+            for f in sorted(os.listdir(d)):
+                if f.lower().endswith('.wav'):
+                    found.append((os.path.splitext(f)[0], os.path.join(d, f)))
+        self.preset_paths = dict(found)
+        self.presets.append_text('— свой файл —')
+        for name, _ in found:
+            self.presets.append_text(name)
+        cur = self.ir.get_filename()
+        idx = 0
+        if cur:
+            for i, (name, path) in enumerate(found, start=1):
+                if os.path.abspath(path) == os.path.abspath(cur):
+                    idx = i
+                    break
+        elif found:
+            self.ir.set_filename(self.preset_paths.get('medium_room', found[0][1]))
+            idx = 1 + [n for n, _ in found].index('medium_room') if 'medium_room' in self.preset_paths else 1
+        self.presets.set_active(idx)
+
+    def on_preset_changed(self, combo):
+        name = combo.get_active_text()
+        if name and name != '— свой файл —' and name in getattr(self, 'preset_paths', {}):
+            self.ir.set_filename(self.preset_paths[name])
+
+    def open_ir_folder(self):
+        dirs = self.ir_dirs()
+        if dirs:
+            subprocess.Popen(['xdg-open', dirs[0]])
+
+    def show_help(self):
+        dlg = Gtk.Dialog(title='Справка — GPU Reverb', transient_for=self)
+        dlg.add_button('Закрыть', Gtk.ResponseType.CLOSE)
+        dlg.set_default_size(760, 640)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        tv = Gtk.TextView()
+        tv.set_editable(False)
+        tv.set_wrap_mode(Gtk.WrapMode.WORD)
+        tv.set_left_margin(12); tv.set_right_margin(12)
+        tv.set_top_margin(12); tv.set_bottom_margin(12)
+        tv.get_buffer().set_text(HELP_TEXT)
+        sw.add(tv)
+        dlg.get_content_area().add(sw)
+        dlg.show_all()
+        dlg.run()
+        dlg.destroy()
 
     def sink_running(self):
         try:

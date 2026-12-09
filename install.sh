@@ -14,7 +14,7 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 make
 
 mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$CONF" "$UNITDIR" "$APPS"
-cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py "$LIB/"
+cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py gen_irs.py "$LIB/"
 cp scripts/*.sh "$LIB/scripts/"
 chmod +x "$LIB/scripts/"*.sh "$LIB/fft_stream" "$LIB/fft_live" "$LIB/fft_conv" "$LIB/vk_fir"
 
@@ -35,15 +35,25 @@ open(sys.argv[1], 'wb').write(hdr + data)
 PY
 fi
 
+# example IRs (synthetic presets), only if absent
+if [ ! -d "$SHARE/irs" ] || [ -z "$(ls -A "$SHARE/irs" 2>/dev/null)" ]; then
+    /usr/bin/python3 "$LIB/gen_irs.py" "$SHARE/irs" >/dev/null 2>&1 || true
+fi
+
 # config
 if [ ! -f "$CONF/config" ]; then
+    IR_DEFAULT="$SHARE/irs/medium_room.wav"
+    [ -f "$IR_DEFAULT" ] || IR_DEFAULT="$SHARE/default_ir.wav"
     cat > "$CONF/config" <<EOF
-IR=$SHARE/default_ir.wav
+IR=$IR_DEFAULT
 CHANNELS=2
 MIX=0.8
 GAIN=1.0
 LATENCY=20ms
 EOF
+elif [ -f "$SHARE/irs/medium_room.wav" ] && grep -q '^IR=.*default_ir.wav$' "$CONF/config"; then
+    # миграция старого конфига на пример IR
+    sed -i "s|^IR=.*default_ir.wav$|IR=$SHARE/irs/medium_room.wav|" "$CONF/config"
 fi
 
 # CLI wrapper
