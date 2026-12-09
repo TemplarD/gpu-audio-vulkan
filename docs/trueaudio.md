@@ -66,9 +66,31 @@ A hypothetical out-of-tree driver would need, at minimum:
 Without root access even reading the GPU BAR (`resource0` is root-only) is
 blocked, so no non-invasive register poking is possible either.
 
+## Speed comparison (published numbers + estimates)
+
+| | XMOS xCORE-200 (XU208) | XMOS xCORE-200 (16-core) | AMD TrueAudio (R9 290/Fiji class) |
+|---|---|---|---|
+| Cores | 8 logical, 500 MHz | 16 logical, 2000 MIPS | 3 × Tensilica HiFi2 EP |
+| MAC | 32×32→64, 64-bit acc | same | 24×24 MAC class, 56-bit acc |
+| Peak | 500 MIPS / 1000 dual-issue | 2000 MIPS | not published |
+| Sustained MAC | **250 MMAC/s** | **1000 MMAC/s** | ~0.3–1.5 GMAC/s (estimate) |
+| Local memory | 256 KB–1 MB SRAM | 512 KB–1 MB | 32K I + 32K D + 8K scratch per core; 384 KB shared; up to 64 MB frame buffer |
+| Programmable | yes, xcc/XC/C | yes | closed firmware/API |
+
+AMD never published the TrueAudio clock or FLOPS; the estimate assumes 3 cores at
+~400–500 MHz with one 24-bit MAC per cycle. Even at the high end the whole
+TrueAudio block is in the same order as a 16-core XMOS part, and one 8-core XMOS
+tile (250 MMAC/s) is comparable to a single TrueAudio core. For reference the
+Fiji GPU does ~1750 GMAC/s peak fp32 (our measured FIR engine reaches
+~244 GMAC/s) — 100–1000× either DSP, at 250 W instead of ~1 W.
+
+Audio workloads are latency-bound, so raw MAC numbers matter less: a 48 kHz
+stereo 512-tap convolution needs only ~50 MMAC/s, which both an 8-core XMOS and
+the TrueAudio block handle easily.
+
 ## Is it like an XMOS chip?
 
-No. Despite both being "audio DSP", they are different classes of device:
+No — despite both being "multi-core audio DSPs", they are different classes:
 
 | | XMOS xCORE | AMD TrueAudio |
 |---|---|---|
