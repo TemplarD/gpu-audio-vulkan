@@ -1,10 +1,11 @@
-// fft_stream.c — real-time-capable streaming convolution (Vulkan compute).
+// fft_stream.c — streaming FFT convolution (Vulkan compute), mono or stereo.
 //
-// Reads raw mono float32 (f32le) blocks from stdin, writes processed f32le to
-// stdout. Latency: one block (512 samples ~= 10.7 ms @ 48 kHz) + GPU time.
-// Usage:  ./fft_stream impulse.wav < in.raw > out.raw
-//         ffmpeg -i in.wav -f f32le -ac 1 -ar 48000 - | ./fft_stream ir.wav | \
-//                aplay -f FLOAT_LE -c 1 -r 48000
+// Reads raw interleaved float32 (f32le) blocks from stdin, writes processed
+// f32le to stdout. Latency: one block (512 samples ~= 10.7 ms @ 48 kHz).
+//
+// Usage:
+//   ./fft_stream impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x]
+//   ffmpeg -i in.wav -f f32le -ac 2 -ar 48000 - | ./fft_stream ir.wav --channels 2 | ...
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@
 
 #define FFT_N 1024
 #define BLK   512
+#define MAXCH 2
 
 #define VK_CHECK(x) do { VkResult _r = (x); if (_r != VK_SUCCESS) { \
     fprintf(stderr, "Vulkan error %d at %s:%d\n", _r, __FILE__, __LINE__); exit(1); } } while (0)
@@ -25,9 +27,8 @@ static double now_ms(void) {
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
-// ---------- WAV (только чтение IR) ----------
+// ---------- WAV (IR) ----------
 typedef struct { int channels, rate, bits, is_float; long frames; float *data; } Wav;
-
 static uint32_t rd32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 static uint16_t rd16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 
@@ -73,25 +74,20 @@ static uint32_t find_mem(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFla
         if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & props) == props) return i;
     return UINT32_MAX;
 }
-
-typedef struct { VkBuffer buf; VkDeviceMemory mem; void *ptr; VkDeviceSize size; } GpuBuf;
-
+typedef struct { VkBuffer buf; VkDeviceMemory mem; void *ptr; } GpuBuf;
 static GpuBuf make_buf(VkPhysicalDevice pd, VkDevice dev, VkDeviceSize size) {
-    GpuBuf b = { .size = size };
+    GpuBuf b = {0};
     VkBufferCreateInfo bi = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
     VK_CHECK(vkCreateBuffer(dev, &bi, NULL, &b.buf));
     VkMemoryRequirements req; vkGetBufferMemoryRequirements(dev, b.buf, &req);
-    uint32_t mt = find_mem(pd, req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == UINT32_MAX) { fprintf(stderr, "no host-visible mem\n"); exit(1); }
+    uint32_t mt = find_mem(pd, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = mt };
     VK_CHECK(vkAllocateMemory(dev, &ai, NULL, &b.mem));
     VK_CHECK(vkBindBufferMemory(dev, b.buf, b.mem, 0));
     VK_CHECK(vkMapMemory(dev, b.mem, 0, VK_WHOLE_SIZE, 0, &b.ptr));
     return b;
 }
-
 static VkShaderModule load_shader(VkDevice dev, const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); exit(1); }
@@ -104,7 +100,6 @@ static VkShaderModule load_shader(VkDevice dev, const char *path) {
     free(code);
     return m;
 }
-
 static void write_set(VkDevice dev, VkDescriptorSet set, VkBuffer b0, VkDeviceSize off0, VkDeviceSize rng0,
                       VkBuffer b1, VkDeviceSize off1, VkDeviceSize rng1, VkBuffer b2) {
     VkDescriptorBufferInfo dbi[3] = {
@@ -119,20 +114,24 @@ static void write_set(VkDevice dev, VkDescriptorSet set, VkBuffer b0, VkDeviceSi
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav [--status] [--mix 0..1] [--gain x] < in.f32le > out.f32le\n", argv[0]); return 1; }
+    if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x]\n", argv[0]); return 1; }
     const char *ir_path = argv[1];
+    int channels = 1, status = 0;
     double mix = 1.0, gain = 1.0;
-    int status = 0;
     for (int i = 2; i < argc; i++) {
-        if (!strcmp(argv[i], "--status")) status = 1;
+        if (!strcmp(argv[i], "--channels") && i + 1 < argc) channels = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--status")) status = 1;
         else if (!strcmp(argv[i], "--mix") && i + 1 < argc) mix = atof(argv[++i]);
         else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
     }
+    if (channels < 1 || channels > MAXCH) { fprintf(stderr, "channels must be 1 or 2\n"); return 1; }
+
     Wav ir;
     if (read_wav(ir_path, &ir)) { fprintf(stderr, "bad IR wav\n"); return 1; }
+    const int rate = ir.rate;
     const long parts = (ir.frames + BLK - 1) / BLK;
-    fprintf(stderr, "IR: %ld frames @ %d Hz, %ld partitions; block=%d (%.1f ms)\n",
-            ir.frames, ir.rate, parts, BLK, 1000.0 * BLK / ir.rate);
+    fprintf(stderr, "IR: %ld frames @ %d Hz, %ld partitions; %d ch; block=%d (%.1f ms)\n",
+            ir.frames, rate, parts, channels, BLK, 1000.0 * BLK / rate);
 
     // ---- Vulkan ----
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "fft_stream", .apiVersion = VK_API_VERSION_1_1 };
@@ -161,20 +160,15 @@ int main(int argc, char **argv) {
     VkShaderModule sm_inv = load_shader(dev, "fft_inv.spv");
     VkShaderModule sm_ring = load_shader(dev, "cmul_ring.spv");
 
-    GpuBuf bx = make_buf(pd, dev, BLK * 4);
-    GpuBuf bX = make_buf(pd, dev, (VkDeviceSize)parts * FFT_N * 8);
-    memset(bX.ptr, 0, (size_t)parts * FFT_N * 8);   // ринг должен стартовать с нулей
-    GpuBuf bh = make_buf(pd, dev, (VkDeviceSize)parts * FFT_N * 8);
-    GpuBuf bA = make_buf(pd, dev, FFT_N * 8);
-    GpuBuf bY = make_buf(pd, dev, FFT_N * 8);
-
-    // IR partitions -> bh (частотный домен)
-    GpuBuf bir = make_buf(pd, dev, (VkDeviceSize)parts * BLK * 4);
-    {
-        float *tmp = calloc((size_t)parts * BLK, sizeof(float));
-        for (long i = 0; i < ir.frames; i++) tmp[i] = ir.data[i * ir.channels];
-        memcpy(bir.ptr, tmp, (size_t)parts * BLK * 4);
-        free(tmp);
+    GpuBuf bx[MAXCH], bX[MAXCH], bh[MAXCH], bA[MAXCH], bY[MAXCH], bir[MAXCH];
+    for (int ch = 0; ch < channels; ch++) {
+        bx[ch] = make_buf(pd, dev, BLK * 4);
+        bX[ch] = make_buf(pd, dev, (VkDeviceSize)parts * FFT_N * 8);
+        memset(bX[ch].ptr, 0, (size_t)parts * FFT_N * 8);
+        bh[ch] = make_buf(pd, dev, (VkDeviceSize)parts * FFT_N * 8);
+        bA[ch] = make_buf(pd, dev, FFT_N * 8);
+        bY[ch] = make_buf(pd, dev, FFT_N * 8);
+        bir[ch] = make_buf(pd, dev, (VkDeviceSize)parts * BLK * 4);
     }
 
     VkDescriptorSetLayoutBinding binds[3];
@@ -182,12 +176,13 @@ int main(int argc, char **argv) {
         .binding = (uint32_t)i, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT };
     VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = binds };
     VkDescriptorSetLayout dsl; VK_CHECK(vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl));
-    VkDescriptorPoolSize ps = { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 9 };
-    VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 3, .poolSizeCount = 1, .pPoolSizes = &ps };
+    VkDescriptorPoolSize ps = { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 9 * MAXCH };
+    VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 3 * MAXCH, .poolSizeCount = 1, .pPoolSizes = &ps };
     VkDescriptorPool dp; VK_CHECK(vkCreateDescriptorPool(dev, &dpci, NULL, &dp));
-    VkDescriptorSetLayout layouts[3] = {dsl, dsl, dsl};
-    VkDescriptorSet sets[3];
-    VkDescriptorSetAllocateInfo dsai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = 3, .pSetLayouts = layouts };
+    VkDescriptorSet sets[3 * MAXCH];
+    VkDescriptorSetLayout layouts[3 * MAXCH];
+    for (int i = 0; i < 3 * MAXCH; i++) layouts[i] = dsl;
+    VkDescriptorSetAllocateInfo dsai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = 3 * MAXCH, .pSetLayouts = layouts };
     VK_CHECK(vkAllocateDescriptorSets(dev, &dsai, sets));
 
     VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = 8 };
@@ -210,103 +205,121 @@ int main(int argc, char **argv) {
     VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     VkFence fence; VK_CHECK(vkCreateFence(dev, &fci, NULL, &fence));
     VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT };
-
     VkCommandBufferBeginInfo cbbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    uint32_t pc[2];
+
+    // IR partitions per channel
+    float *tmp = calloc((size_t)parts * BLK, sizeof(float));
     VK_CHECK(vkBeginCommandBuffer(cb, &cbbi));
-    write_set(dev, sets[0], bir.buf, 0, VK_WHOLE_SIZE, bX.buf, 0, VK_WHOLE_SIZE, bX.buf);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[0]);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[0], 0, NULL);
-    uint32_t pc[2] = { (uint32_t)parts, 0 };
-    vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
-    vkCmdDispatch(cb, (uint32_t)parts, 1, 1);
+    for (int ch = 0; ch < channels; ch++) {
+        int irc = ch < ir.channels ? ch : 0;
+        memset(tmp, 0, (size_t)parts * BLK * sizeof(float));
+        for (long i = 0; i < ir.frames; i++) tmp[i] = ir.data[i * ir.channels + irc];
+        memcpy(bir[ch].ptr, tmp, (size_t)parts * BLK * 4);
+
+        write_set(dev, sets[ch * 3 + 0], bir[ch].buf, 0, VK_WHOLE_SIZE, bX[ch].buf, 0, VK_WHOLE_SIZE, bX[ch].buf);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[0]);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[ch * 3 + 0], 0, NULL);
+        pc[0] = (uint32_t)parts; pc[1] = 0;
+        vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
+        vkCmdDispatch(cb, (uint32_t)parts, 1, 1);
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
     VK_CHECK(vkEndCommandBuffer(cb));
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
     VK_CHECK(vkQueueSubmit(q, 1, &si, fence));
     VK_CHECK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
     VK_CHECK(vkResetFences(dev, 1, &fence));
-    memcpy(bh.ptr, bX.ptr, (size_t)parts * FFT_N * 8);   // H(f) в bh
-    memset(bX.ptr, 0, (size_t)parts * FFT_N * 8);         // ring снова пуст
-    fprintf(stderr, "IR FFT done (%ld partitions)\n", parts);
+    for (int ch = 0; ch < channels; ch++) {
+        memcpy(bh[ch].ptr, bX[ch].ptr, (size_t)parts * FFT_N * 8);
+        memset(bX[ch].ptr, 0, (size_t)parts * FFT_N * 8);
+    }
+    free(tmp);
+    fprintf(stderr, "IR FFT done\n");
 
     // ---- streaming loop ----
-    float tail[BLK]; memset(tail, 0, sizeof(tail));
-    long head = 0;                                // текущий слот в ринге
+    float tail[MAXCH][BLK];
+    memset(tail, 0, sizeof(tail));
+    long head = 0, blocks_done = 0;
     double t_start = now_ms();
-    long blocks_done = 0;
-    double stat_in = 0.0, stat_out = 0.0;
-    float inbuf[BLK];
-    size_t got;
+    double stat_in = 0, stat_out = 0;
+    float inbuf[MAXCH * BLK];
     int flush = 0, flush_left = 0;
 
     for (;;) {
-        if (!flush) {
-            got = fread(inbuf, 4, BLK, stdin);
-            if (got < BLK) {
-                for (size_t i = got; i < BLK; i++) inbuf[i] = 0;
-                if (got == 0) { flush = 1; flush_left = (int)parts; }
-                else { flush = 1; flush_left = (int)parts; } // последний неполный блок + хвост
-            }
-        } else {
+        if (flush) {
             if (flush_left-- <= 0) break;
             memset(inbuf, 0, sizeof(inbuf));
+        } else {
+            size_t want = (size_t)BLK * channels;
+            size_t got = fread(inbuf, 4, want, stdin);
+            if (got < want) {
+                memset(inbuf + got, 0, (want - got) * 4);
+                flush = 1; flush_left = (int)parts;
+            }
         }
 
-        // 1) input FFT -> Xring[head]
-        write_set(dev, sets[0], bx.buf, 0, BLK * 4, bX.buf, (VkDeviceSize)head * FFT_N * 8, FFT_N * 8, bX.buf);
-        memcpy(bx.ptr, inbuf, BLK * 4);
         VK_CHECK(vkResetCommandBuffer(cb, 0));
         VK_CHECK(vkBeginCommandBuffer(cb, &cbbi));
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[0]);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[0], 0, NULL);
-        pc[0] = 1; pc[1] = 0;
-        vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
-        vkCmdDispatch(cb, 1, 1, 1);
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        for (int ch = 0; ch < channels; ch++) {
+            float dry[BLK];
+            for (int i = 0; i < BLK; i++) dry[i] = inbuf[i * channels + ch];
+            memcpy(bx[ch].ptr, dry, BLK * 4);
 
-        // 2) ring multiply-accumulate
-        write_set(dev, sets[1], bX.buf, 0, VK_WHOLE_SIZE, bh.buf, 0, VK_WHOLE_SIZE, bA.buf);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[2]);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[1], 0, NULL);
-        pc[0] = (uint32_t)parts; pc[1] = (uint32_t)head;
-        vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
-        vkCmdDispatch(cb, (FFT_N + 255) / 256, 1, 1);
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+            write_set(dev, sets[ch * 3 + 0], bx[ch].buf, 0, BLK * 4, bX[ch].buf, (VkDeviceSize)head * FFT_N * 8, FFT_N * 8, bX[ch].buf);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[0]);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[ch * 3 + 0], 0, NULL);
+            pc[0] = 1; pc[1] = 0;
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
+            vkCmdDispatch(cb, 1, 1, 1);
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 
-        // 3) inverse FFT -> bY
-        write_set(dev, sets[2], bA.buf, 0, FFT_N * 8, bY.buf, 0, FFT_N * 8, bY.buf);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[1]);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[2], 0, NULL);
-        pc[0] = 1; pc[1] = 0;
-        vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
-        vkCmdDispatch(cb, 1, 1, 1);
+            write_set(dev, sets[ch * 3 + 1], bX[ch].buf, 0, VK_WHOLE_SIZE, bh[ch].buf, 0, VK_WHOLE_SIZE, bA[ch].buf);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[2]);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[ch * 3 + 1], 0, NULL);
+            pc[0] = (uint32_t)parts; pc[1] = (uint32_t)head;
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
+            vkCmdDispatch(cb, (FFT_N + 255) / 256, 1, 1);
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+
+            write_set(dev, sets[ch * 3 + 2], bA[ch].buf, 0, FFT_N * 8, bY[ch].buf, 0, FFT_N * 8, bY[ch].buf);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[1]);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[ch * 3 + 2], 0, NULL);
+            pc[0] = 1; pc[1] = 0;
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
+            vkCmdDispatch(cb, 1, 1, 1);
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        }
         VK_CHECK(vkEndCommandBuffer(cb));
-
         VK_CHECK(vkQueueSubmit(q, 1, &si, fence));
         VK_CHECK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
         VK_CHECK(vkResetFences(dev, 1, &fence));
 
-        const float *y = (const float *)bY.ptr;   // vec2: Re,Im
-        float out[BLK];
-        for (int i = 0; i < BLK; i++) {
-            float wet = y[2 * i] + tail[i];
-            tail[i] = y[2 * (BLK + i)];
-            out[i] = (float)(gain * (mix * wet + (1.0 - mix) * inbuf[i]));
-            stat_in += inbuf[i] * inbuf[i];
-            stat_out += out[i] * out[i];
+        float out[MAXCH * BLK];
+        for (int ch = 0; ch < channels; ch++) {
+            const float *y = (const float *)bY[ch].ptr;
+            for (int i = 0; i < BLK; i++) {
+                float wet = y[2 * i] + tail[ch][i];
+                tail[ch][i] = y[2 * (BLK + i)];
+                float dry = inbuf[i * channels + ch];
+                out[i * channels + ch] = (float)(gain * (mix * wet + (1.0 - mix) * dry));
+                stat_in += dry * dry;
+                stat_out += out[i * channels + ch] * out[i * channels + ch];
+            }
         }
-        fwrite(out, 4, BLK, stdout);
+        fwrite(out, 4, (size_t)BLK * channels, stdout);
         fflush(stdout);
         head = (head + 1) % parts;
         blocks_done++;
         if (status && blocks_done % 8 == 0) {
-            fprintf(stderr, "STATUS %.5f %.5f\n",
-                    sqrt(stat_in / (8.0 * BLK)), sqrt(stat_out / (8.0 * BLK)));
+            double n = 8.0 * BLK * channels;
+            fprintf(stderr, "STATUS %.5f %.5f\n", sqrt(stat_in / n), sqrt(stat_out / n));
             fflush(stderr);
-            stat_in = stat_out = 0.0;
+            stat_in = stat_out = 0;
         }
     }
     double dt = (now_ms() - t_start) / 1e3;
     fprintf(stderr, "done: %ld blocks, %.2f s wall, block=%.1f ms → %.1fx realtime\n",
-            blocks_done, dt, 1000.0 * BLK / ir.rate, (blocks_done * (double)BLK / ir.rate) / dt);
+            blocks_done, dt, 1000.0 * BLK / rate, (blocks_done * (double)BLK / rate) / dt);
     return 0;
 }

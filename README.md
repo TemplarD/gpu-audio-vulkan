@@ -13,7 +13,7 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 |---|---|
 | `vk_fir` | Direct FIR benchmark: throughput, GFLOPS, realtime stream count |
 | `fft_conv` | WAV→WAV convolution reverb: mono/stereo, any IR length, FFT-based |
-| `fft_stream` | Streaming convolution: raw f32le stdin → stdout, block latency ~10.7 ms |
+| `fft_stream` | Streaming convolution: raw f32le stdin → stdout, mono or stereo, block latency ~10.7 ms |
 | `fft_live` | Native ALSA capture → GPU reverb → ALSA playback (dlopen, no dev headers) |
 | `scene3d.py` | 3D scene: N sources, per-source IR, distance, equal-power pan, ITD |
 | `gui.py` | Tkinter control panel: IR, mix/gain, devices, meters, virtual sink |
@@ -92,7 +92,34 @@ python3 scene3d.py scene.json
 Each source is convolved on the GPU with its own IR, then attenuated by distance,
 panned with equal-power law, delayed by a simple ITD, and summed to stereo.
 
+## Install (Linux)
+
+```bash
+./install.sh                 # builds and installs into ~/.local
+gpu-reverb-gui               # GUI
+gpu-reverb enable            # start daemon at login (systemd --user)
+gpu-reverb start|stop|status # control it now
+```
+
+`install.sh` puts binaries and shaders into `~/.local/lib/gpu-audio`, creates a
+default IR, writes `~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`,
+`GAIN`, `LATENCY`), installs the `gpu-reverb.service` user unit and a desktop
+entry. The daemon creates the “GPU Reverb” sink, captures its monitor, processes
+stereo on the GPU and plays to the default sink.
+
 ## Native system audio (Linux)
+
+### PipeWire virtual sink (system-wide)
+
+```bash
+scripts/gpu-reverb.sh start      # create sink "GPU Reverb"
+# select "GPU Reverb" as output in any application
+pw-record --target gpu_reverb --properties 'stream.capture.sink=true' \
+  --rate 48000 --channels 2 --format f32 - | \
+  ./fft_stream room.wav --channels 2 --status | \
+  pw-play --rate 48000 --channels 2 --format f32 -
+scripts/gpu-reverb.sh stop
+```
 
 ### ALSA (microphone/line → speakers)
 
@@ -101,24 +128,7 @@ panned with equal-power law, delayed by a simple ITD, and summed to stereo.
 
 ```bash
 ./fft_live --ir room.wav                      # default capture -> default playback
-./fft_live --ir room.wav --capture default --playback default --mix 0.7 --gain 1.2
 ./fft_live --ir room.wav --tone 440           # test tone instead of capture
-```
-
-### PipeWire virtual sink (system-wide)
-
-`scripts/gpu-reverb.sh` creates a null sink named **GPU Reverb**. Select it as the
-output device in any application; the monitor is captured, processed on the GPU
-and played to the default sink:
-
-```bash
-scripts/gpu-reverb.sh start      # create the sink
-# apps -> GPU Reverb
-pw-record --target gpu_reverb --properties 'stream.capture.sink=true' \
-  --rate 48000 --channels 1 --format f32 - | \
-  ./fft_stream room.wav --status | \
-  pw-play --rate 48000 --channels 1 --format f32 -
-scripts/gpu-reverb.sh stop       # remove the sink
 ```
 
 ### GUI
@@ -129,7 +139,13 @@ python3 gui.py
 
 The panel selects the IR, mix/gain, mode (PipeWire virtual sink or ALSA devices),
 starts/stops processing and shows input/output RMS meters. In PipeWire mode it
-creates the virtual sink for you and feeds `pw-record → fft_stream → pw-play`.
+creates the virtual sink for you and feeds `pw-record → fft_stream → pw-play`
+(stereo).
+
+## Windows
+
+The DSP engine is portable Vulkan/C code; only the audio I/O layer changes
+(WASAPI instead of ALSA/PipeWire). See `docs/windows.md` for a concrete port plan.
 
 ## Validation
 
@@ -140,7 +156,8 @@ require float32 WAV output.
 |---|---|
 | `test_conv.py` — mono 6 s, IR 1 s | SNR **127.2 dB**, exact length |
 | `test_stereo.py` — stereo 6 s, IR 1 s | SNR **125.5 / 127.6 dB** |
-| `test_stream.py` — streaming vs offline | SNR **127.2 dB** |
+| `test_stream.py` — mono streaming vs offline | SNR **127.2 dB** |
+| `test_stream_stereo.py` — stereo streaming | SNR **125–128 dB** |
 | `test_scene.py` — 3 sources | pan balances **+0.72 / −0.72 / 0.00** |
 
 ## Benchmarks

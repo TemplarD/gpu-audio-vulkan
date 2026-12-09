@@ -19,5 +19,7 @@ left.wav
 right.wav
 center.wav
 room.wav
+st2_in.wav
+st2_ir.wav
 scene.json
 __pycache__/

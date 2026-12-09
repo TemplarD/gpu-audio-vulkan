@@ -27,7 +27,11 @@ test: all
 	python3 test_conv.py
 	python3 test_stereo.py
 	python3 test_stream.py
+	python3 test_stream_stereo.py
 	python3 test_scene.py
+
+install: all
+	./install.sh
 
 clean:
 	rm -f $(BINS) $(SHADERS) *.wav *.raw scene.json

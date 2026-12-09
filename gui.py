@@ -171,15 +171,15 @@ class App:
             rec = subprocess.Popen(
                 ['pw-record', '--target', 'gpu_reverb',
                  '--properties', 'stream.capture.sink=true',
-                 '--rate', str(RATE), '--channels', '1', '--format', 'f32', '-'],
+                 '--rate', str(RATE), '--channels', '2', '--format', 'f32', '-'],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             eng = subprocess.Popen(
-                [ENGINE, ir, '--status', '--mix', f'{self.mix.get():.3f}',
+                [ENGINE, ir, '--channels', '2', '--status', '--mix', f'{self.mix.get():.3f}',
                  '--gain', f'{self.gain.get():.3f}'],
                 stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             rec.stdout.close()
             play = subprocess.Popen(
-                ['pw-play', '--rate', str(RATE), '--channels', '1', '--format', 'f32', '-'],
+                ['pw-play', '--rate', str(RATE), '--channels', '2', '--format', 'f32', '-'],
                 stdin=eng.stdout, stderr=subprocess.DEVNULL)
             eng.stdout.close()
         except FileNotFoundError as e:
