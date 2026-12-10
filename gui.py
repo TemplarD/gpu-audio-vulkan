@@ -8,10 +8,11 @@ Modes:
 
 Post effects: low/high cut, stereo width, delay/echo, soft limiter.
 """
-import os, subprocess, sys, threading, queue
+import os, signal, subprocess, sys, threading, queue, struct
+from array import array
 import gi
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, Gdk, GLib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.join(HERE, 'fft_stream')
@@ -26,7 +27,13 @@ STR = {
         mode_alsa='ALSA (микрофон → колонки)', lang='Язык:', ir='Импульс (IR):',
         ir_preset='Примеры IR:', ir_folder='Папка IR', custom='— свой файл —',
         devices='ALSA-устройства', capture='Захват:', output='Вывод:',
-        reverb='Реверб', effects='Эффекты', drywet='Сухой/влажный:', gain='Усиление:',
+        reverb='Реверб', effects='Эффекты', scene='Сцена', scene_play='▶ Фон',
+        scene_stop='■ Фон',        scene_hint='Фон играет в GPU Reverb вместе с голосом.',
+        scene_playing='Фон: {}', scene_stopped='Фон остановлен',
+        err_amb='Нет файла фона — запустите gen_ambience.py',
+        alsa_warn='ALSA-режим: микрофон → колонки. Если это колонки, а не наушники, '
+                  'возникнет акустическая петля (нарастающий гул). Продолжить?',
+        drywet='Сухой/влажный:', gain='Усиление:',
         lowcut='Срез низов, Гц', highcut='Срез верхов, Гц', width='Ширина',
         delay='Эхо, мс', feedback='Повторы', limiter='Лимитер', pingpong='Пинг-понг',
         start='▶ Старт', stop='■ Стоп', sink_on='Виртуальный sink: вкл',
@@ -36,6 +43,8 @@ STR = {
         err_fb='ОШИБКА: «GPU Reverb» выбран устройством вывода по умолчанию — это '
                'создаёт петлю и нарастающий гул. Оставьте системным выходом колонки, '
                'а «GPU Reverb» выбирайте только в приложениях.',
+        err_no_sink='ОШИБКА: не удалось определить реальное устройство вывода. '
+                    'Проверьте PipeWire/WirePlumber и выберите колонки по умолчанию.',
         log_pw='PipeWire: apps → GPU Reverb → fft_stream → колонки',
         log_alsa='ALSA: {} → {}', engine_done='движок завершился',
         help_title='Справка — GPU Reverb', restart='Язык изменён. Приложение перезапустится.',
@@ -46,7 +55,13 @@ STR = {
         mode_alsa='ALSA (mic → speakers)', lang='Language:', ir='Impulse (IR):',
         ir_preset='IR examples:', ir_folder='IR folder', custom='— custom file —',
         devices='ALSA devices', capture='Capture:', output='Output:',
-        reverb='Reverb', effects='Effects', drywet='Dry/wet:', gain='Gain:',
+        reverb='Reverb', effects='Effects', scene='Scene', scene_play='▶ Bed',
+        scene_stop='■ Bed',        scene_hint='The bed plays into GPU Reverb with your voice.',
+        scene_playing='Bed: {}', scene_stopped='Bed stopped',
+        err_amb='No ambience file — run gen_ambience.py',
+        alsa_warn='ALSA mode: microphone → speakers. With speakers (not headphones) '
+                  'this creates acoustic feedback (growing hum). Continue?',
+        drywet='Dry/wet:', gain='Gain:',
         lowcut='Low cut, Hz', highcut='High cut, Hz', width='Width',
         delay='Echo, ms', feedback='Feedback', limiter='Limiter', pingpong='Ping-pong',
         start='▶ Start', stop='■ Stop', sink_on='Virtual sink: on',
@@ -56,6 +71,8 @@ STR = {
         err_fb='ERROR: “GPU Reverb” is the default output device — this creates a '
                'feedback loop and a growing hum. Keep the real speakers as the system '
                'output and select “GPU Reverb” only inside applications.',
+        err_no_sink='ERROR: cannot determine the real output device. Check '
+                    'PipeWire/WirePlumber and set the speakers as default.',
         log_pw='PipeWire: apps → GPU Reverb → fft_stream → speakers',
         log_alsa='ALSA: {} → {}', engine_done='engine exited',
         help_title='Help — GPU Reverb', restart='Language changed. Restarting.',
@@ -89,6 +106,9 @@ ALSA — микрофон/линия → колонки.
 Эхо/Повторы: задержка в мс и feedback (0.2–0.4 — деликатно).
 Лимитер: мягко ограничивает пики, защищает от клиппинга.
 Пинг-понг: эхо перекидывается между каналами.
+Сцена: шоссе/лес/болото/вода/дождь — фон играет в GPU Reverb вместе с голосом.
+Защита от петли: не делайте GPU Reverb устройством по умолчанию; движок
+сам режет громкость (GUARD), если пик долго выше нормы.
 
 КАК СДЕЛАТЬ IR
 1) Запись: свип/хлопок + деконволюция (Reaper/Ardour, sox, scipy).
@@ -130,6 +150,9 @@ Width: 1 = normal, >1 wider, <1 narrower.
 Echo/Feedback: delay in ms and feedback (0.2–0.4 is subtle).
 Limiter: soft-clips peaks, protects against clipping.
 Ping-pong: echo alternates between channels.
+Scene: highway/forest/bog/underwater/rain — the bed plays into GPU Reverb with your voice.
+Loop guard: never make GPU Reverb the default output; the engine cuts gain (GUARD)
+if peaks stay too high.
 
 MAKING IRs
 1) Record a sweep/clap and deconvolve (Reaper/Ardour, sox, scipy).
@@ -197,17 +220,50 @@ LANG = read_lang()
 T = STR[LANG]
 
 
+def load_css():
+    try:
+        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
+    except Exception:
+        pass
+    provider = Gtk.CssProvider()
+    path = os.path.join(HERE, 'style.css')
+    try:
+        if os.path.exists(path):
+            provider.load_from_path(path)
+        else:
+            provider.load_from_data(b'window{background:#0b0d17;color:#e8e9f3}')
+        screen = Gdk.Screen.get_default()
+        if screen:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    except Exception:
+        pass
+
+
 class App(Gtk.Window):
     def __init__(self):
         super().__init__(title=T['title'])
-        self.set_default_size(820, 780)
+        load_css()
+        self.set_default_size(840, 860)
         self.set_border_width(10)
         self.procs = []
+        self.amb = None
+        self.ir_peaks = []
         self.running = False
         self.q = queue.Queue()
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add(outer)
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hero.get_style_context().add_class('hero')
+        ht = Gtk.Label(label='GPU REVERB', xalign=0)
+        ht.get_style_context().add_class('hero-title')
+        hs = Gtk.Label(label='Vulkan convolution • streamer audio • IR / HRTF', xalign=0)
+        hs.get_style_context().add_class('hero-sub')
+        hero.pack_start(ht, False, False, 0)
+        hero.pack_start(hs, False, False, 0)
+        outer.pack_start(hero, False, False, 0)
 
         # mode + language
         row = Gtk.Box(spacing=8)
@@ -237,7 +293,15 @@ class App(Gtk.Window):
         default_ir = read_config_ir() or os.path.join(HERE, 'test_ir.wav')
         if os.path.exists(default_ir):
             self.ir.set_filename(default_ir)
+        self.ir.connect('file-set', lambda *_: self.load_ir_peaks())
         row.pack_start(self.ir, True, True, 0)
+
+        wave_frame = Gtk.Frame(label='IR waveform')
+        outer.pack_start(wave_frame, False, False, 0)
+        self.wave = Gtk.DrawingArea()
+        self.wave.set_size_request(-1, 76)
+        self.wave.connect('draw', self.draw_ir)
+        wave_frame.add(self.wave)
 
         row = Gtk.Box(spacing=8)
         outer.pack_start(row, False, False, 0)
@@ -251,6 +315,7 @@ class App(Gtk.Window):
 
         # ALSA devices
         self.dev_box = Gtk.Frame(label=T['devices'])
+        self.dev_box.set_no_show_all(True)
         outer.pack_start(self.dev_box, False, False, 0)
         grid = Gtk.Grid(column_spacing=8, row_spacing=4, margin=6)
         self.dev_box.add(grid)
@@ -279,6 +344,7 @@ class App(Gtk.Window):
         self.gain.set_value(1.0); self.gain.set_size_request(240, -1); self.gain.set_draw_value(True)
         g.attach(self.gain, 1, 1, 1, 1)
         self.fx_hint = Gtk.Label(label=T['fx_hint'])
+        self.fx_hint.set_no_show_all(True)
         page.pack_start(self.fx_hint, False, False, 0)
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
@@ -298,13 +364,38 @@ class App(Gtk.Window):
         self.pingpong = Gtk.CheckButton(label=T['pingpong'])
         row.pack_start(self.pingpong, False, False, 0)
 
+        # scene / streamer ambience
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
+        nb.append_page(page, Gtk.Label(label=T['scene']))
+        self.scene_box = page
+        row = Gtk.Box(spacing=8)
+        page.pack_start(row, False, False, 0)
+        self.scene_combo = Gtk.ComboBoxText()
+        for sid, label in [('highway', 'Шоссе / Highway'), ('forest', 'Лес / Forest'),
+                           ('bog', 'Болото / Bog'), ('underwater', 'Под водой / Underwater'),
+                           ('rain', 'Дождь / Rain')]:
+            self.scene_combo.append(sid, label)
+        self.scene_combo.set_active_id('highway')
+        row.pack_start(self.scene_combo, True, True, 0)
+        self.scene_play_btn = Gtk.Button(label=T['scene_play'])
+        self.scene_play_btn.get_style_context().add_class('suggested-action')
+        self.scene_play_btn.connect('clicked', lambda *_: self.play_ambience())
+        row.pack_start(self.scene_play_btn, False, False, 0)
+        self.scene_stop_btn = Gtk.Button(label=T['scene_stop'])
+        self.scene_stop_btn.connect('clicked', lambda *_: self.stop_ambience())
+        row.pack_start(self.scene_stop_btn, False, False, 0)
+        self.scene_status = Gtk.Label(label=T['scene_hint'], xalign=0)
+        page.pack_start(self.scene_status, False, False, 0)
+
         # buttons
         row = Gtk.Box(spacing=6)
         outer.pack_start(row, False, False, 0)
         self.start_btn = Gtk.Button(label=T['start'])
+        self.start_btn.get_style_context().add_class('suggested-action')
         self.start_btn.connect('clicked', lambda *_: self.start())
         row.pack_start(self.start_btn, False, False, 0)
         self.stop_btn = Gtk.Button(label=T['stop'])
+        self.stop_btn.get_style_context().add_class('destructive-action')
         self.stop_btn.connect('clicked', lambda *_: self.stop())
         self.stop_btn.set_sensitive(False)
         row.pack_start(self.stop_btn, False, False, 0)
@@ -341,6 +432,8 @@ class App(Gtk.Window):
 
         self.refresh_devices()
         self.populate_presets()
+        self.load_ir_peaks()
+        self.say('GPU Reverb • Vulkan DSP ready')
         self.on_mode_changed(self.mode)
         self.refresh_sink_label()
         self.connect('destroy', lambda *_: self.cleanup())
@@ -362,10 +455,13 @@ class App(Gtk.Window):
 
     def on_mode_changed(self, combo):
         alsa = combo.get_active_id() == 'alsa'
+        self.dev_box.set_visible(alsa)
         self.dev_box.set_sensitive(alsa)
         self.sink_btn.set_sensitive(not alsa)
         self.fx_box.set_sensitive(not alsa)
         self.fx_hint.set_visible(alsa)
+        if hasattr(self, 'scene_box'):
+            self.scene_box.set_sensitive(not alsa)
 
     def on_lang_changed(self, combo):
         lang = combo.get_active_id()
@@ -445,6 +541,121 @@ class App(Gtk.Window):
         if dirs:
             subprocess.Popen(['xdg-open', dirs[0]])
 
+    def load_ir_peaks(self, buckets=420):
+        self.ir_peaks = []
+        path = self.ir.get_filename()
+        if path and os.path.exists(path):
+            try:
+                b = open(path, 'rb').read()
+                pos = 12; fmt = ch = bits = 0; data = None
+                while pos + 8 <= len(b):
+                    cid = b[pos:pos+4]; sz = struct.unpack('<I', b[pos+4:pos+8])[0]
+                    if cid == b'fmt ':
+                        fmt, ch, sr, br, ba, bits = struct.unpack('<HHIIHH', b[pos+8:pos+24])
+                    elif cid == b'data':
+                        data = b[pos+8:pos+8+sz]; break
+                    pos += 8 + sz + (sz & 1)
+                if data and ch:
+                    if fmt == 3 and bits == 32:
+                        a = array('f'); a.frombytes(data)
+                    elif fmt == 1 and bits == 16:
+                        a = array('h'); a.frombytes(data)
+                    else:
+                        a = array('h'); a.frombytes(data)
+                    frames = len(a) // ch
+                    if frames:
+                        step = max(1, frames // buckets)
+                        for i in range(0, frames, step):
+                            p = 0.0
+                            for c in range(ch):
+                                idx = i * ch + c
+                                if idx < len(a):
+                                    p = max(p, abs(float(a[idx])))
+                            self.ir_peaks.append(p)
+                        mx = max(self.ir_peaks) or 1.0
+                        self.ir_peaks = [v / mx for v in self.ir_peaks]
+            except Exception:
+                self.ir_peaks = []
+        if hasattr(self, 'wave'):
+            self.wave.queue_draw()
+
+    def draw_ir(self, widget, cr):
+        w = max(1, widget.get_allocated_width())
+        h = max(1, widget.get_allocated_height())
+        cr.set_source_rgb(0.055, 0.065, 0.11)
+        cr.paint()
+        cr.set_source_rgba(0.12, 0.14, 0.22, 0.9)
+        cr.set_line_width(1)
+        cr.move_to(0, h / 2); cr.line_to(w, h / 2); cr.stroke()
+        if not self.ir_peaks:
+            return
+        n = len(self.ir_peaks)
+        cr.set_source_rgba(0.49, 0.36, 1.0, 0.95)
+        cr.set_line_width(1.6)
+        for i, p in enumerate(self.ir_peaks):
+            x = i * w / max(1, n - 1)
+            y = h / 2 - p * (h / 2 - 3)
+            cr.move_to(x, h / 2)
+            cr.line_to(x, y)
+        cr.stroke()
+
+    # ---------- streamer ambience ----------
+    def ambience_dirs(self):
+        cands = [os.path.join(HERE, 'ambience'),
+                 os.path.join(HERE, '..', '..', 'share', 'gpu-audio', 'ambience'),
+                 os.path.expanduser('~/.local/share/gpu-audio/ambience')]
+        out = []
+        for c in cands:
+            c = os.path.abspath(c)
+            if os.path.isdir(c) and c not in out:
+                out.append(c)
+        return out
+
+    def ambience_path(self, name):
+        for d in self.ambience_dirs():
+            p = os.path.join(d, f'ambience_{name}.wav')
+            if os.path.exists(p):
+                return p
+        return None
+
+    def play_ambience(self):
+        if self.mode.get_active_id() == 'alsa':
+            self.scene_status.set_label(T['fx_hint'])
+            return
+        name = self.scene_combo.get_active_id() or 'highway'
+        path = self.ambience_path(name)
+        if not path:
+            self.scene_status.set_label(T['err_amb'])
+            return
+        if self.default_sink_name() == 'gpu_reverb':
+            self.scene_status.set_label(T['err_fb'])
+            return
+        if not self.sink_running():
+            self.toggle_sink()
+        self.stop_ambience()
+        cmd = ('while :; do pw-play --target gpu_reverb -- "$1" '
+               '>/dev/null 2>&1 || sleep 0.3; done')
+        self.amb = subprocess.Popen(['bash', '-c', cmd, 'bash', path],
+                                    start_new_session=True,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        self.scene_status.set_label(T['scene_playing'].format(name))
+
+    def stop_ambience(self):
+        amb = getattr(self, 'amb', None)
+        if amb is not None:
+            try:
+                os.killpg(os.getpgid(amb.pid), signal.SIGTERM)
+            except Exception:
+                pass
+            try:
+                amb.wait(timeout=1)
+            except Exception:
+                pass
+            self.amb = None
+        if hasattr(self, 'scene_status'):
+            self.scene_status.set_label(T['scene_stopped'])
+
     def show_help(self):
         dlg = Gtk.Dialog(title=T['help_title'], transient_for=self)
         dlg.add_button(T['close'], Gtk.ResponseType.CLOSE)
@@ -486,6 +697,8 @@ class App(Gtk.Window):
 
     def toggle_sink(self):
         cmd = 'stop' if self.sink_running() else 'start'
+        if cmd == 'stop':
+            self.stop_ambience()
         r = subprocess.run(['bash', SINK_SH, cmd], capture_output=True, text=True)
         self.say(r.stdout.strip() or r.stderr.strip())
         self.refresh_sink_label()
@@ -515,6 +728,9 @@ class App(Gtk.Window):
             return
         if self.mode.get_active_id() == 'pipewire':
             sink = self.default_sink_name()
+            if not sink:
+                self.say(T['err_no_sink'])
+                return
             if sink == 'gpu_reverb':
                 self.say(T['err_fb'])
                 return
@@ -522,6 +738,13 @@ class App(Gtk.Window):
                 self.toggle_sink()
             self.run_pipewire(ir, sink)
         else:
+            md = Gtk.MessageDialog(transient_for=self, flags=0,
+                                   message_type=Gtk.MessageType.WARNING,
+                                   buttons=Gtk.ButtonsType.OK_CANCEL,
+                                   text=T['alsa_warn'])
+            resp = md.run(); md.destroy()
+            if resp != Gtk.ResponseType.OK:
+                return
             self.run_alsa(ir)
 
     def run_pipewire(self, ir, sink):
@@ -533,7 +756,7 @@ class App(Gtk.Window):
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             eng = subprocess.Popen(
                 [ENGINE, ir, '--channels', '2', '--status',
-                 '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}'] + self.fx_args(),
+                 '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}'] + self.fx_args() + ['--guard', '--warmup', '2'],
                 stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             rec.stdout.close()
             play_cmd = ['pw-play', '--rate', str(RATE), '--channels', '2', '--format', 'f32']
@@ -557,7 +780,8 @@ class App(Gtk.Window):
         args = [LIVE, '--ir', ir,
                 '--capture', self.cap.get_active_text() or 'default',
                 '--playback', self.play.get_active_text() or 'default',
-                '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}']
+                '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}',
+                '--guard']
         try:
             p = subprocess.Popen(args, stderr=subprocess.PIPE)
         except FileNotFoundError:
@@ -607,6 +831,7 @@ class App(Gtk.Window):
         self.cleanup()
 
     def cleanup(self):
+        self.stop_ambience()
         for p in self.procs:
             try:
                 if p.poll() is None:

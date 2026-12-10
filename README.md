@@ -18,7 +18,9 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 | `scene3d.py` | 3D scene: IR/HRTF, distance, pan, ITD, occlusion, HRTF interpolation |
 | `events3d.py` | Event timeline: per-event time/position/gain/IR → spatial mix |
 | `scene_viz.py` | Top-down SVG map of a scene: distances, azimuths, gains, ITD |
-| `gui.py` | GTK3 panel (RU/EN): IR presets, effects, meters, virtual sink, help |
+| `gen_ambience.py` | Procedural streamer beds: highway, forest, bog, underwater, rain |
+| `mcp_server.py` | MCP server: full app control (daemon/config/IR/effects/ambience/scenes) |
+| `gui.py` | GTK3 panel (RU/EN, dark neon UI): IR presets, effects, scenes, meters, help |
 
 The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
 FFT size 1024, block 512) with overlap-add.
@@ -139,13 +141,16 @@ gpu-reverb start|stop|status # control it now
 ```
 
 `install.sh` puts binaries and shaders into `~/.local/lib/gpu-audio`, creates a
-default IR and six example IRs in `~/.local/share/gpu-audio/irs/`, writes
+default IR and six example IRs in `~/.local/share/gpu-audio/irs/`, generates
+five ambience beds in `~/.local/share/gpu-audio/ambience/`, writes
 `~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`, `GAIN`, `LATENCY`,
 `LOWCUT`, `HIGHCUT`, `WIDTH`, `DELAY`, `FEEDBACK`, `LIMITER`, `PINGPONG`, `LANG`),
-installs the `gpu-reverb.service` user unit and a desktop entry. The daemon
-creates the “GPU Reverb” sink, captures its monitor, processes stereo on the GPU
-and plays to the default sink. See `docs/irs.md` for IR basics and recipes, and
-`docs/PROJECT.md` for the project map/roadmap.
+installs the `gpu-reverb.service` user unit, the `gpu-reverb-mcp` wrapper and a
+desktop entry. The daemon creates the “GPU Reverb” sink, captures its monitor,
+processes stereo on the GPU and plays to the default sink. See `docs/irs.md` for
+IR basics and recipes, `docs/PROJECT.md` for the project map/roadmap,
+`docs/streamer-scenes.md` for ambience scenes and
+`docs/convolution-occlusion-hrtf.md` for the DSP math.
 
 **Important:** do not set “GPU Reverb” as the *default* output. Keep the real
 speakers as default and select “GPU Reverb” only inside applications. If the
@@ -174,7 +179,11 @@ scripts/gpu-reverb.sh stop
 ```bash
 ./fft_live --ir room.wav                      # default capture -> default playback
 ./fft_live --ir room.wav --tone 440           # test tone instead of capture
+./fft_live --ir room.wav --guard              # feedback guard (recommended)
 ```
+
+ALSA mic → speakers is an acoustic loop: use **headphones** (the GUI warns
+about this). With `--guard`, sustained peaks above 4 cut the gain to mute.
 
 ### GUI
 
@@ -183,12 +192,32 @@ python3 gui.py
 ```
 
 The panel selects the IR (with six presets), dry/wet and gain, mode (PipeWire
-virtual sink or ALSA devices), and effects (low/high cut, stereo width, echo,
-limiter, ping-pong). It starts/stops processing, shows input/output RMS meters,
-opens the IR folder and has built-in RU/EN help. The UI language is selectable
-in the top bar and saved as `LANG=` in the config. In PipeWire mode it creates
-the virtual sink and feeds `pw-record → fft_stream → pw-play` (stereo) to the
-real default sink.
+virtual sink or ALSA devices), effects (low/high cut, stereo width, echo,
+limiter, ping-pong) and a streamer scene (highway/forest/bog/underwater/rain).
+It starts/stops processing, shows input/output RMS meters, opens the IR folder
+and has built-in RU/EN help. The UI language is selectable in the top bar and
+saved as `LANG=` in the config. In PipeWire mode it creates the virtual sink and
+feeds `pw-record → fft_stream → pw-play` (stereo) to the real default sink.
+The **Scene** tab loops an ambience bed into the same sink, so the streamer’s
+voice and the environment share one reverb.
+
+## MCP server
+
+`mcp_server.py` exposes the whole app over MCP (stdio, stdlib only):
+
+```bash
+gpu-reverb-mcp        # installed wrapper
+# or: /usr/bin/python3 mcp_server.py
+hermes mcp add gpu-reverb --command /usr/bin/python3 \
+  --args ~/.local/lib/gpu-audio/mcp_server.py
+```
+
+15 tools: `gpu_status`, `gpu_start/stop/restart`, `gpu_config`,
+`gpu_list_irs`, `gpu_set_ir`, `gpu_effects`, `gpu_language`, `gpu_render`,
+`gpu_generate_ambience`, `gpu_play_ambience`, `gpu_stop_ambience`, `gpu_logs`,
+`gpu_help`. After adding, run `/reload-mcp` (or start a new session) to load
+them. This is how an agent can fully configure the app: IR, gain/mix, effects,
+scenes, daemon lifecycle and offline renders.
 
 ## Windows
 
@@ -210,6 +239,7 @@ require float32 WAV output.
 | `test_stream.py` — mono streaming vs offline | SNR **127.2 dB** |
 | `test_stream_stereo.py` — stereo streaming | SNR **125–128 dB** |
 | `test_scene.py` — 3 sources | pan balances **+0.72 / −0.72 / 0.00** |
+| `test_events.py` — 3 timed events | peaks at **0.25 / 0.75 / 1.25 s** |
 
 ## Benchmarks
 
@@ -247,6 +277,8 @@ CU reservation/QoS: during a heavy LLM prefill the audio throughput roughly halv
   elevation is bundled. Occlusion is a gain + 900 Hz low-pass, no diffraction.
 - `fft_stream` uses host-visible buffers (simple, slower than device-local +
   staging); FFT size fixed at 1024 (block 512).
+- ALSA mic→speakers is an acoustic loop; use headphones. `--guard` mutes when
+  feedback runs away.
 - Windows front-end is compile-checked but not run on a real Windows machine.
 
 ## Background: AMD TrueAudio

@@ -13,8 +13,8 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 
 make
 
-mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$CONF" "$UNITDIR" "$APPS"
-cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py "$LIB/"
+mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$SHARE/ambience" "$CONF" "$UNITDIR" "$APPS"
+cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py gen_ambience.py mcp_server.py style.css "$LIB/"
 cp scripts/*.sh "$LIB/scripts/"
 chmod +x "$LIB/scripts/"*.sh "$LIB/fft_stream" "$LIB/fft_live" "$LIB/fft_conv" "$LIB/vk_fir"
 
@@ -26,7 +26,7 @@ sr = 48000
 t = np.arange(sr) / sr
 rng = np.random.default_rng(42)
 x = (np.exp(-6.0 * t) * rng.standard_normal(sr)).astype(np.float32)
-x /= np.max(np.abs(x)) / 0.5
+x /= np.sqrt((x * x).sum()) / 0.5
 data = x.tobytes()
 hdr = b'RIFF' + struct.pack('<I', 36 + len(data)) + b'WAVE'
 hdr += b'fmt ' + struct.pack('<IHHIIHH', 16, 3, 1, sr, sr * 4, 4, 32)
@@ -35,10 +35,11 @@ open(sys.argv[1], 'wb').write(hdr + data)
 PY
 fi
 
-# example IRs (synthetic presets), only if absent
-if [ ! -d "$SHARE/irs" ] || [ -z "$(ls -A "$SHARE/irs" 2>/dev/null)" ]; then
-    /usr/bin/python3 "$LIB/gen_irs.py" "$SHARE/irs" >/dev/null 2>&1 || true
-fi
+# example IRs (synthetic presets) — regenerate on every install so level fixes apply
+/usr/bin/python3 "$LIB/gen_irs.py" "$SHARE/irs" >/dev/null 2>&1 || true
+
+# streamer ambience beds
+/usr/bin/python3 "$LIB/gen_ambience.py" --out "$SHARE/ambience" --duration 30 >/dev/null 2>&1 || true
 
 # config
 if [ ! -f "$CONF/config" ]; then
@@ -99,6 +100,11 @@ cat > "$BIN/gpu-reverb-gui" <<EOF
 cd "$LIB" && exec $PY gui.py
 EOF
 chmod +x "$BIN/gpu-reverb" "$BIN/gpu-reverb-gui"
+cat > "$BIN/gpu-reverb-mcp" <<EOF
+#!/usr/bin/env bash
+exec /usr/bin/python3 "$LIB/mcp_server.py"
+EOF
+chmod +x "$BIN/gpu-reverb-mcp"
 
 # systemd user unit
 cat > "$UNITDIR/gpu-reverb.service" <<EOF
@@ -130,6 +136,10 @@ Categories=AudioVideo;Audio;
 EOF
 
 systemctl --user daemon-reload 2>/dev/null || true
+# restart a running daemon so it picks up new code/IRs/config
+if systemctl --user is-active --quiet gpu-reverb.service 2>/dev/null; then
+    systemctl --user restart gpu-reverb.service 2>/dev/null || true
+fi
 
 echo "installed to $PREFIX"
 echo "  $BIN/gpu-reverb-gui        # GUI"

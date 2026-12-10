@@ -1,0 +1,124 @@
+/* GPU Reverb — dark neon UI */
+window {
+    background: #0b0d17;
+    color: #e8e9f3;
+}
+headerbar {
+    background: #0b0d17;
+    border: none;
+    box-shadow: none;
+}
+.hero {
+    background: linear-gradient(135deg, #1b1635 0%, #0e2a33 100%);
+    border: 1px solid #2c2a4a;
+    border-radius: 16px;
+    padding: 14px 18px;
+}
+.hero-title {
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    color: #ffffff;
+}
+.hero-sub {
+    font-size: 11px;
+    color: #8f9bbd;
+    letter-spacing: 1px;
+}
+.pill {
+    background: #141a2c;
+    border: 1px solid #2c3350;
+    border-radius: 999px;
+    padding: 4px 12px;
+    color: #9fe8ef;
+    font-size: 11px;
+}
+button {
+    background: #161b2c;
+    color: #e8e9f3;
+    border: 1px solid #2c3350;
+    border-radius: 10px;
+    padding: 7px 14px;
+    transition: 120ms;
+}
+button:hover {
+    background: #222a44;
+    border-color: #4b5a8a;
+}
+button:active {
+    background: #0f1322;
+}
+button.suggested-action {
+    background: linear-gradient(90deg, #7c5cff 0%, #20c7d9 100%);
+    color: #080a12;
+    border: none;
+    font-weight: 700;
+}
+button.destructive-action {
+    background: #2a1520;
+    color: #ff9bb0;
+    border-color: #5a2a3a;
+}
+combobox button {
+    background: #121728;
+    border-radius: 8px;
+    padding: 5px 10px;
+}
+entry {
+    background: #121728;
+    color: #e8e9f3;
+    border: 1px solid #2c3350;
+    border-radius: 8px;
+    padding: 5px 8px;
+}
+notebook header {
+    background: transparent;
+    border: none;
+}
+notebook tab {
+    background: #121728;
+    color: #8f9bbd;
+    border-radius: 8px;
+    padding: 6px 14px;
+    margin: 2px;
+}
+notebook tab:checked {
+    background: #2a2450;
+    color: #ffffff;
+}
+frame {
+    border: 1px solid #232a42;
+    border-radius: 12px;
+}
+frame > label {
+    color: #8f9bbd;
+    font-size: 11px;
+    letter-spacing: 1px;
+}
+scale trough {
+    background: #1a2033;
+    border-radius: 6px;
+    min-height: 6px;
+}
+scale highlight {
+    background: linear-gradient(90deg, #7c5cff, #20c7d9);
+    border-radius: 6px;
+}
+levelbar block.filled {
+    background: linear-gradient(90deg, #20c7d9, #7c5cff);
+}
+levelbar block.low {
+    background: #3ddc97;
+}
+levelbar block.high {
+    background: #ff6b8b;
+}
+textview {
+    background: #0e1220;
+    color: #aeb6d0;
+    border-radius: 10px;
+    padding: 6px;
+}
+label {
+    color: #c9cde0;
+}

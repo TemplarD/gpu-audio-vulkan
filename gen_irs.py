@@ -56,9 +56,9 @@ def make_ir(name):
             x[pos] += 0.6
     # damping
     x = lowpass(x, cutoff)
-    # normalize to -3 dBFS
-    peak = max(abs(v) for v in x) or 1.0
-    scale = 0.7 / peak
+    # normalize to unit energy: white-noise gain ≈ 1, no +20 dB surprise
+    energy = math.sqrt(sum(v * v for v in x)) or 1.0
+    scale = 1.0 / energy
     for i in range(len(x)):
         x[i] *= scale
     return x

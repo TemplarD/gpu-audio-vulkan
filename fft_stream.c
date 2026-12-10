@@ -129,7 +129,7 @@ static void write_set(VkDevice dev, VkDescriptorSet set, VkBuffer b0, VkDeviceSi
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x]\n", argv[0]); return 1; }
     const char *ir_path = argv[1];
-    int channels = 1, status = 0, limit = 0, pingpong = 0;
+    int channels = 1, status = 0, limit = 0, pingpong = 0, guard = 0, warmup = 0;
     double mix = 1.0, gain = 1.0;
     double lowcut = 0.0, highcut = 0.0, width = 1.0, delay_ms = 0.0, feedback = 0.0;
     for (int i = 2; i < argc; i++) {
@@ -144,6 +144,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--feedback") && i + 1 < argc) feedback = atof(argv[++i]);
         else if (!strcmp(argv[i], "--limit")) limit = 1;
         else if (!strcmp(argv[i], "--pingpong")) pingpong = 1;
+        else if (!strcmp(argv[i], "--guard")) guard = 1;
+        else if (!strcmp(argv[i], "--warmup") && i + 1 < argc) warmup = atoi(argv[++i]);
     }
     if (channels < 1 || channels > MAXCH) { fprintf(stderr, "channels must be 1 or 2\n"); return 1; }
 #ifdef _WIN32
@@ -280,6 +282,9 @@ int main(int argc, char **argv) {
     if (dlen > 0) for (int ch = 0; ch < channels; ch++) dbuf[ch] = calloc((size_t)dlen, sizeof(float));
     long didx = 0;
     double lpL = 0, lpR = 0, hpL = 0, hpR = 0;
+    double guard_gain = 1.0;
+    int hot_blocks = 0;
+    int guard_muted = 0;
 
     for (;;) {
         if (flush) {
@@ -292,6 +297,20 @@ int main(int argc, char **argv) {
                 memset(inbuf + got, 0, (want - got) * 4);
                 flush = 1; flush_left = (int)parts;
             }
+        }
+        if (warmup > 0 && !flush) {
+            memset(inbuf, 0, (size_t)BLK * channels * 4);
+            warmup--;
+        }
+        // PipeWire can hand us an uninitialized first buffer (huge/NaN values);
+        // never let that reach the convolution.
+        {
+            int bad = 0;
+            size_t n = (size_t)BLK * channels;
+            for (size_t i = 0; i < n; i++) {
+                if (!isfinite(inbuf[i]) || fabsf(inbuf[i]) > 1e6f) { bad = 1; break; }
+            }
+            if (bad) memset(inbuf, 0, n * 4);
         }
 
         VK_CHECK(vkResetCommandBuffer(cb, 0));
@@ -332,6 +351,7 @@ int main(int argc, char **argv) {
 
         float out[MAXCH * BLK];
         float wetbuf[MAXCH][BLK];
+        float block_peak = 0.0f;
         for (int ch = 0; ch < channels; ch++) {
             const float *y = (const float *)bY[ch].ptr;
             for (int i = 0; i < BLK; i++) {
@@ -370,6 +390,11 @@ int main(int argc, char **argv) {
                     if (channels > 1) dbuf[1][didx] = in_r + dr * (float)feedback;
                 }
             }
+            l *= (float)guard_gain;
+            if (channels > 1) r *= (float)guard_gain;
+            float ap = fabsf(l);
+            if (channels > 1 && fabsf(r) > ap) ap = fabsf(r);
+            if (ap > block_peak) block_peak = ap;
             if (limit) {
                 l = tanhf(l); if (channels > 1) r = tanhf(r);
             }
@@ -380,6 +405,18 @@ int main(int argc, char **argv) {
             stat_out += l * l + (channels > 1 ? r * r : 0.0f);
         }
         if (dlen > 0) didx = (didx + 1) % dlen;
+        if (guard) {
+            if (block_peak > 4.0f) hot_blocks++; else hot_blocks = 0;
+            if (hot_blocks >= 2) {
+                guard_gain *= 0.25;
+                hot_blocks = 0;
+                fprintf(stderr, "GUARD: peak %.2f -> gain %.2f\n", block_peak, guard_gain);
+                if (guard_gain < 0.02) {
+                    guard_gain = 0.0;
+                    if (!guard_muted) { fprintf(stderr, "GUARD: muted (feedback?)\n"); guard_muted = 1; }
+                }
+            }
+        }
         fwrite(out, 4, (size_t)BLK * channels, stdout);
         fflush(stdout);
         head = (head + 1) % parts;

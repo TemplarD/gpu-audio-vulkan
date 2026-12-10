@@ -29,6 +29,10 @@ if [ ! -f "$IR" ]; then
 fi
 
 TARGET="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | sed -n 's/.*node.name = "\(.*\)"/\1/p' | head -1)"
+if [ -z "$TARGET" ]; then
+    echo "gpu-reverb: cannot determine default sink; set real speakers as default." >&2
+    exit 1
+fi
 if [ "$TARGET" = "gpu_reverb" ]; then
     echo "gpu-reverb: default sink is gpu_reverb — feedback loop. Set real speakers as default." >&2
     exit 1
@@ -43,12 +47,12 @@ PLAY=(pw-play --rate 48000 --channels "$CHANNELS" --format f32 --latency "$LATEN
 [ -n "$TARGET" ] && PLAY+=(--target "$TARGET")
 PLAY+=(-)
 
-FX=(--lowcut "$LOWCUT" --highcut "$HIGHCUT" --width "$WIDTH" --delay "$DELAY" --feedback "$FEEDBACK")
+FX=(--lowcut "$LOWCUT" --highcut "$HIGHCUT" --width "$WIDTH" --delay "$DELAY" --feedback "$FEEDBACK" --guard)
 [ "$LIMITER" = "1" ] && FX+=(--limit)
 [ "$PINGPONG" = "1" ] && FX+=(--pingpong)
 
 cd "$LIB" || exit 1
 pw-record --target gpu_reverb --properties 'stream.capture.sink=true' \
     --rate 48000 --channels "$CHANNELS" --format f32 --latency "$LATENCY" - \
-  | ./fft_stream "$IR" --channels "$CHANNELS" --status --mix "$MIX" --gain "$GAIN" "${FX[@]}" \
+  | ./fft_stream "$IR" --channels "$CHANNELS" --status --mix "$MIX" --gain "$GAIN" "${FX[@]}" --warmup 2 \
   | "${PLAY[@]}"

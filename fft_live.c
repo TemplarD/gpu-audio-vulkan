@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
     const char *ir_path = NULL, *cap_dev = "default", *play_dev = "default";
     const char *in_raw = NULL, *out_raw = NULL;
     double tone = 0.0, mix = 1.0, gain = 1.0;
+    int guard = 0;
     double seconds = 0.0;
 
     for (int i = 1; i < argc; i++) {
@@ -176,6 +177,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tone") && i + 1 < argc) tone = atof(argv[++i]);
         else if (!strcmp(argv[i], "--mix") && i + 1 < argc) mix = atof(argv[++i]);
         else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--guard")) guard = 1;
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atof(argv[++i]);
         else { fprintf(stderr, "unknown arg %s\n", argv[i]); return 1; }
     }
@@ -308,6 +310,8 @@ int main(int argc, char **argv) {
     int flush = 0, flush_left = 0;
     float inbuf[BLK], dry[BLK];
     double stat_in = 0, stat_out = 0;
+    double guard_gain = 1.0;
+    int hot_blocks = 0, guard_muted = 0;
 
     for (;;) {
         if (flush) {
@@ -333,6 +337,14 @@ int main(int argc, char **argv) {
             if (n < BLK) memset(inbuf + n, 0, (BLK - n) * 4);
         }
         memcpy(dry, inbuf, sizeof(dry));
+
+        // reject uninitialized / non-finite ALSA buffers
+        {
+            int bad = 0;
+            for (int i = 0; i < BLK; i++)
+                if (!isfinite(inbuf[i]) || fabsf(inbuf[i]) > 1e6f) { bad = 1; break; }
+            if (bad) memset(inbuf, 0, sizeof(inbuf));
+        }
 
         // input FFT -> ring[head]
         write_set(dev, sets[0], bx.buf, 0, BLK * 4, bX.buf, (VkDeviceSize)head * FFT_N * 8, FFT_N * 8, bX.buf);
@@ -367,12 +379,27 @@ int main(int argc, char **argv) {
 
         const float *y = (const float *)bY.ptr;
         float out[BLK];
+        float block_peak = 0.0f;
         for (int i = 0; i < BLK; i++) {
             float wet = y[2 * i] + tail[i];
             tail[i] = y[2 * (BLK + i)];
-            out[i] = gain * (mix * wet + (1.0 - mix) * dry[i]);
+            float v = (float)(gain * (mix * wet + (1.0 - mix) * dry[i]));
+            if (fabsf(v) > block_peak) block_peak = fabsf(v);
+            out[i] = v * (float)guard_gain;
             stat_in += dry[i] * dry[i];
             stat_out += out[i] * out[i];
+        }
+        if (guard) {
+            if (block_peak > 4.0f) hot_blocks++; else hot_blocks = 0;
+            if (hot_blocks >= 2) {
+                guard_gain *= 0.25;
+                hot_blocks = 0;
+                fprintf(stderr, "GUARD: peak %.2f -> gain %.2f\n", block_peak, guard_gain);
+                if (guard_gain < 0.02) {
+                    guard_gain = 0.0;
+                    if (!guard_muted) { fprintf(stderr, "GUARD: muted (feedback?)\n"); guard_muted = 1; }
+                }
+            }
         }
 
         if (fout) fwrite(out, 4, BLK, fout);
