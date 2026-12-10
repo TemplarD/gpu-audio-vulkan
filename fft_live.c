@@ -342,7 +342,7 @@ int main(int argc, char **argv) {
         {
             int bad = 0;
             for (int i = 0; i < BLK; i++)
-                if (!isfinite(inbuf[i]) || fabsf(inbuf[i]) > 1e6f) { bad = 1; break; }
+                if (inbuf[i] != inbuf[i] || fabsf(inbuf[i]) > 1e6f) { bad = 1; break; }
             if (bad) memset(inbuf, 0, sizeof(inbuf));
         }
 

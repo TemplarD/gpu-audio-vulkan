@@ -308,7 +308,7 @@ int main(int argc, char **argv) {
             int bad = 0;
             size_t n = (size_t)BLK * channels;
             for (size_t i = 0; i < n; i++) {
-                if (!isfinite(inbuf[i]) || fabsf(inbuf[i]) > 1e6f) { bad = 1; break; }
+                if (inbuf[i] != inbuf[i] || fabsf(inbuf[i]) > 1e6f) { bad = 1; break; }
             }
             if (bad) memset(inbuf, 0, n * 4);
         }
