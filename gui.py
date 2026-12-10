@@ -27,6 +27,16 @@ MULTI = os.path.join(HERE, 'multibus.py')
 RATE = 48000
 
 
+def _child_setup():
+    """Ask Linux to kill audio children if the GUI dies unexpectedly."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except Exception:
+        pass
+
+
 def kill_stale_audio():
     """Kill audio processes left by a crashed/closed GUI (only pids we saved)."""
     try:
@@ -664,7 +674,7 @@ class App(Gtk.Window):
         self.say('GPU Reverb • Vulkan DSP ready')
         self.on_mode_changed(self.mode)
         self.refresh_sink_label()
-        self.connect('destroy', lambda *_: self.cleanup())
+        self.connect('destroy', self.on_close)
         GLib.timeout_add(100, self.poll_queue)
         GLib.idle_add(self.ensure_sink)
 
@@ -1121,6 +1131,7 @@ class App(Gtk.Window):
             args = ['bash', '-c', cmd, 'bash', path]
         self.amb = subprocess.Popen(args,
                                     start_new_session=True,
+                                    preexec_fn=_child_setup,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
         self.scene_status.set_label(label)
@@ -1268,17 +1279,20 @@ class App(Gtk.Window):
                 ['pw-record', '--target', 'gpu_reverb',
                  '--properties', 'stream.capture.sink=true',
                  '--rate', str(RATE), '--channels', '2', '--format', 'f32', '-'],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+                preexec_fn=_child_setup)
             eng = subprocess.Popen(
                 [ENGINE, ir, '--channels', '2', '--status',
                  '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}'] + self.fx_args() + ['--guard', '--warmup', '2'],
-                stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                preexec_fn=_child_setup)
             rec.stdout.close()
             play_cmd = ['pw-play', '--rate', str(RATE), '--channels', '2', '--format', 'f32']
             if sink:
                 play_cmd += ['--target', sink]
             play_cmd.append('-')
-            play = subprocess.Popen(play_cmd, stdin=eng.stdout, stderr=subprocess.DEVNULL, start_new_session=True)
+            play = subprocess.Popen(play_cmd, stdin=eng.stdout, stderr=subprocess.DEVNULL, start_new_session=True,
+                                    preexec_fn=_child_setup)
             eng.stdout.close()
         except FileNotFoundError as e:
             self.say(T['err_missing'] + str(e.filename))
@@ -1303,7 +1317,8 @@ class App(Gtk.Window):
                 '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}',
                 '--guard']
         try:
-            p = subprocess.Popen(args, stderr=subprocess.PIPE, start_new_session=True)
+            p = subprocess.Popen(args, stderr=subprocess.PIPE, start_new_session=True,
+                                 preexec_fn=_child_setup)
         except FileNotFoundError:
             self.say(T['err_missing'] + 'fft_live')
             return
@@ -1431,6 +1446,12 @@ class App(Gtk.Window):
         self.start_btn.set_sensitive(True)
         self.stop_btn.set_sensitive(False)
         self.status.set_label(T['stopped'])
+
+    def on_close(self, *_):
+        # Closing the window must not leave a silent/whistling sink behind.
+        self.cleanup()
+        self.stop_ambience()
+        self.stop_sink()
 
     def stop(self):
         self.cleanup()
