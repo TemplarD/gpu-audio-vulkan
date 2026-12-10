@@ -19,7 +19,9 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 | `events3d.py` | Event timeline: per-event time/position/gain/IR → spatial mix |
 | `scene_viz.py` | Top-down SVG map of a scene: distances, azimuths, gains, ITD |
 | `gen_ambience.py` | Procedural streamer beds: highway, forest, bog, underwater, rain |
-| `mcp_server.py` | MCP server: full app control (daemon/config/IR/effects/ambience/scenes) |
+| `ambience_stream.py` | Endless generative ambience (raw f32) for live playback |
+| `multibus.py` | Several simultaneous outputs, each with its own IR/effects |
+| `mcp_server.py` | MCP server: full app control (19 tools) |
 | `gui.py` | GTK3 panel (RU/EN, dark neon UI): IR presets, effects, scenes, meters, help |
 
 The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
@@ -148,9 +150,10 @@ five ambience beds in `~/.local/share/gpu-audio/ambience/`, writes
 installs the `gpu-reverb.service` user unit, the `gpu-reverb-mcp` wrapper and a
 desktop entry. The daemon creates the “GPU Reverb” sink, captures its monitor,
 processes stereo on the GPU and plays to the default sink. See `docs/irs.md` for
-IR basics and recipes, `docs/PROJECT.md` for the project map/roadmap,
-`docs/streamer-scenes.md` for ambience scenes and
-`docs/convolution-occlusion-hrtf.md` for the DSP math.
+`docs/irs.md` for IR basics and recipes, `docs/PROJECT.md` for the project map/roadmap,
+`docs/streamer-scenes.md` for ambience scenes, `docs/multi-output.md` for
+simultaneous devices and `docs/convolution-occlusion-hrtf.md` for the DSP math.
+HRTF datasets: `docs/hrtf-datasets.md`.
 
 **Important:** do not set “GPU Reverb” as the *default* output. Keep the real
 speakers as default and select “GPU Reverb” only inside applications. If the
@@ -214,9 +217,10 @@ hermes mcp add gpu-reverb --command /usr/bin/python3 \
   --args ~/.local/lib/gpu-audio/mcp_server.py
 ```
 
-15 tools: `gpu_status`, `gpu_start/stop/restart`, `gpu_config`,
+19 tools: `gpu_status`, `gpu_start/stop/restart`, `gpu_config`,
 `gpu_list_irs`, `gpu_set_ir`, `gpu_effects`, `gpu_language`, `gpu_render`,
 `gpu_generate_ambience`, `gpu_play_ambience`, `gpu_stop_ambience`, `gpu_logs`,
+`gpu_multi_status`, `gpu_multi_start`, `gpu_multi_stop`, `gpu_multi_config`,
 `gpu_help`. After adding, run `/reload-mcp` (or start a new session) to load
 them. This is how an agent can fully configure the app: IR, gain/mix, effects,
 scenes, daemon lifecycle and offline renders.

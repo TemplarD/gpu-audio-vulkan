@@ -26,8 +26,11 @@ def main():
         ['--width', '0'], ['--width', '2'],
         ['--delay', '0'], ['--delay', '300', '--feedback', '0'],
         ['--delay', '300', '--feedback', '0.9'], ['--delay', '300', '--feedback', '0.9', '--pingpong'],
+        ['--drive', '0'], ['--drive', '1'], ['--ring', '0'], ['--ring', '60'],
+        ['--tremolo', '0'], ['--tremolo', '12'],
         ['--mix', '0.35', '--gain', '0.8', '--lowcut', '80', '--highcut', '16000',
          '--width', '1.2', '--delay', '120', '--feedback', '0.3', '--limit', '--guard'],
+        ['--mix', '1', '--gain', '3', '--delay', '300', '--feedback', '0.9', '--limit'],
         ['--limit', '--guard', '--warmup', '2'],
     ]
     bad = 0

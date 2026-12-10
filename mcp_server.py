@@ -9,7 +9,7 @@ Add to Hermes:
   hermes mcp add gpu-reverb --command /usr/bin/python3 \
       --args /path/to/mcp_server.py
 """
-import json, os, shutil, signal, subprocess, sys, tempfile, time
+import json, os, shutil, signal, subprocess, sys, tempfile, time, shlex
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = HERE
@@ -25,13 +25,15 @@ SERVICE = 'gpu-reverb.service'
 CONFIG_KEYS = {
     'IR': 'str', 'CHANNELS': 'int', 'MIX': 'float', 'GAIN': 'float',
     'LATENCY': 'str', 'LOWCUT': 'float', 'HIGHCUT': 'float', 'WIDTH': 'float',
-    'DELAY': 'float',    'FEEDBACK': 'float', 'LIMITER': 'int', 'PINGPONG': 'int',
+    'DELAY': 'float', 'FEEDBACK': 'float', 'LIMITER': 'int', 'PINGPONG': 'int',
+    'DRIVE': 'float', 'RING': 'float', 'TREMOLO': 'float',
     'MODE': 'str', 'LANG': 'str',
 }
 DEFAULTS = {
     'CHANNELS': '2', 'MIX': '0.35', 'GAIN': '0.8', 'LATENCY': '20ms',
     'LOWCUT': '80', 'HIGHCUT': '0', 'WIDTH': '1.0', 'DELAY': '0',
-    'FEEDBACK': '0', 'LIMITER': '1', 'PINGPONG': '0', 'MODE': 'pipewire',
+    'FEEDBACK': '0', 'LIMITER': '1', 'PINGPONG': '0', 'DRIVE': '0',
+    'RING': '0', 'TREMOLO': '0', 'MODE': 'pipewire',
     'LANG': 'ru',
 }
 AMB_PROC = None
@@ -193,7 +195,8 @@ def tool_set_ir(args):
 
 def tool_effects(args):
     updates = {}
-    for k in ('lowcut', 'highcut', 'width', 'delay', 'feedback', 'limiter', 'pingpong'):
+    for k in ('lowcut', 'highcut', 'width', 'delay', 'feedback', 'limiter', 'pingpong',
+              'drive', 'ring', 'tremolo'):
         if k in args:
             updates[k.upper()] = args[k]
     if not updates:
@@ -240,14 +243,22 @@ def tool_generate_ambience(args):
 def tool_play_ambience(args):
     global AMB_PROC
     scene = args.get('scene', 'forest')
+    generative = bool(args.get('generative', False))
+    stream = os.path.join(HERE, 'ambience_stream.py')
     path = os.path.join(AMB_DIR, f'ambience_{scene}.wav')
-    if not os.path.exists(path):
+    if not generative and not os.path.exists(path):
         tool_generate_ambience({'scene': scene, 'duration': 30})
-    if not os.path.exists(path):
+    if not generative and not os.path.exists(path):
         return f'could not generate {path}'
     if not sink_running():
         run(['bash', os.path.join(LIB, 'scripts', 'gpu-reverb.sh'), 'start'])
     stop_ambience()
+    if generative and os.path.exists(stream):
+        cmd = (f'{shlex.quote(PY)} {shlex.quote(stream)} --scene {shlex.quote(scene)} '
+               f'| pw-play --target gpu_reverb --rate 48000 --channels 2 --format f32 -')
+        AMB_PROC = subprocess.Popen(['bash', '-c', cmd], start_new_session=True,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f'live generative bed {scene} (pid {AMB_PROC.pid})'
     # loop pw-play without --loop: restart it in a shell loop
     cmd = 'while :; do pw-play --target gpu_reverb -- "$1" >/dev/null 2>&1 || sleep 0.3; done'
     AMB_PROC = subprocess.Popen(['bash', '-c', cmd, 'bash', path],
@@ -281,6 +292,39 @@ def tool_logs(args):
     return out or err
 
 
+def tool_multi_status(_):
+    rc, out, err = run([PY, os.path.join(HERE, 'multibus.py'), 'status'], timeout=15)
+    return out or err
+
+
+def tool_multi_start(_):
+    rc, out, err = run([PY, os.path.join(HERE, 'multibus.py'), 'start'], timeout=30)
+    return out or err
+
+
+def tool_multi_stop(_):
+    rc, out, err = run([PY, os.path.join(HERE, 'multibus.py'), 'stop'], timeout=15)
+    return out or err
+
+
+def tool_multi_config(args):
+    path = os.path.expanduser('~/.config/gpu-reverb/outputs.json')
+    if args.get('action', 'get') == 'get' or 'json' not in args:
+        try:
+            return open(path, encoding='utf-8').read()
+        except Exception:
+            return json.dumps({'outputs': []})
+    try:
+        data = json.loads(args['json'])
+        if not isinstance(data.get('outputs'), list):
+            return 'outputs[] missing'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        json.dump(data, open(path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+        return f'wrote {path}'
+    except Exception as e:
+        return f'JSON error: {e}'
+
+
 def tool_help(_):
     return __doc__
 
@@ -291,7 +335,7 @@ TOOLS = [
     {'name': 'gpu_start', 'description': 'Start the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_stop', 'description': 'Stop the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_restart', 'description': 'Restart the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
-    {'name': 'gpu_config', 'description': 'Get or set config keys (IR, CHANNELS, MIX, GAIN, LATENCY, LOWCUT, HIGHCUT, WIDTH, DELAY, FEEDBACK, LIMITER, PINGPONG, MODE, LANG).',
+    {'name': 'gpu_config', 'description': 'Get or set config keys (IR, CHANNELS, MIX, GAIN, LATENCY, LOWCUT, HIGHCUT, WIDTH, DELAY, FEEDBACK, DRIVE, RING, TREMOLO, LIMITER, PINGPONG, MODE, LANG).',
      'inputSchema': {'type': 'object', 'properties': {
          'action': {'type': 'string', 'enum': ['get', 'set']},
          'IR': {'type': 'string'}, 'CHANNELS': {'type': 'integer'},
@@ -299,6 +343,8 @@ TOOLS = [
          'LATENCY': {'type': 'string'}, 'LOWCUT': {'type': 'number'},
          'HIGHCUT': {'type': 'number'}, 'WIDTH': {'type': 'number'},
          'DELAY': {'type': 'number'}, 'FEEDBACK': {'type': 'number'},
+         'DRIVE': {'type': 'number'}, 'RING': {'type': 'number'},
+         'TREMOLO': {'type': 'number'},
          'LIMITER': {'type': 'integer'}, 'PINGPONG': {'type': 'integer'},
          'MODE': {'type': 'string', 'enum': ['pipewire', 'alsa']},
          'LANG': {'type': 'string', 'enum': ['ru', 'en']}}}},
@@ -310,7 +356,8 @@ TOOLS = [
          'lowcut': {'type': 'number'}, 'highcut': {'type': 'number'},
          'width': {'type': 'number'}, 'delay': {'type': 'number'},
          'feedback': {'type': 'number'}, 'limiter': {'type': 'integer'},
-         'pingpong': {'type': 'integer'}}}},
+         'pingpong': {'type': 'integer'}, 'drive': {'type': 'number'},
+         'ring': {'type': 'number'}, 'tremolo': {'type': 'number'}}}},
     {'name': 'gpu_language', 'description': 'Set GUI language (ru/en).',
      'inputSchema': {'type': 'object', 'properties': {'lang': {'type': 'string', 'enum': ['ru', 'en']}}, 'required': ['lang']}},
     {'name': 'gpu_render', 'description': 'Render a scene/events JSON to WAV via scene3d.py/events3d.py.',
@@ -320,11 +367,22 @@ TOOLS = [
     {'name': 'gpu_generate_ambience', 'description': 'Generate ambience (highway/forest/bog/underwater/rain).',
      'inputSchema': {'type': 'object', 'properties': {'scene': {'type': 'string'},
                                                       'duration': {'type': 'number'}}, 'required': ['scene']}},
-    {'name': 'gpu_play_ambience', 'description': 'Loop an ambience bed into the GPU Reverb sink.',
-     'inputSchema': {'type': 'object', 'properties': {'scene': {'type': 'string'}}, 'required': ['scene']}},
+    {'name': 'gpu_play_ambience', 'description': 'Loop an ambience bed into the GPU Reverb sink; generative=true synthesizes endlessly.',
+     'inputSchema': {'type': 'object', 'properties': {'scene': {'type': 'string'},
+                                                      'generative': {'type': 'boolean'}}, 'required': ['scene']}},
     {'name': 'gpu_stop_ambience', 'description': 'Stop the ambience bed.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_logs', 'description': 'Recent journalctl logs for the daemon.',
      'inputSchema': {'type': 'object', 'properties': {'lines': {'type': 'integer'}}}},
+    {'name': 'gpu_multi_status', 'description': 'Status of simultaneous output buses.',
+     'inputSchema': {'type': 'object', 'properties': {}}},
+    {'name': 'gpu_multi_start', 'description': 'Start all enabled output buses.',
+     'inputSchema': {'type': 'object', 'properties': {}}},
+    {'name': 'gpu_multi_stop', 'description': 'Stop all output buses.',
+     'inputSchema': {'type': 'object', 'properties': {}}},
+    {'name': 'gpu_multi_config', 'description': 'Get or set outputs.json (simultaneous devices, per-bus IR/effects).',
+     'inputSchema': {'type': 'object', 'properties': {
+         'action': {'type': 'string', 'enum': ['get', 'set']},
+         'json': {'type': 'string'}}}},
     {'name': 'gpu_help', 'description': 'Show MCP server help.', 'inputSchema': {'type': 'object', 'properties': {}}},
 ]
 
@@ -335,7 +393,9 @@ HANDLERS = {
     'gpu_effects': tool_effects, 'gpu_language': tool_language,
     'gpu_render': tool_render, 'gpu_generate_ambience': tool_generate_ambience,
     'gpu_play_ambience': tool_play_ambience, 'gpu_stop_ambience': tool_stop_ambience,
-    'gpu_logs': tool_logs, 'gpu_help': tool_help,
+    'gpu_logs': tool_logs, 'gpu_multi_status': tool_multi_status,
+    'gpu_multi_start': tool_multi_start, 'gpu_multi_stop': tool_multi_stop,
+    'gpu_multi_config': tool_multi_config, 'gpu_help': tool_help,
 }
 
 

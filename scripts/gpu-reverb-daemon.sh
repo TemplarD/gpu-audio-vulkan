@@ -20,6 +20,9 @@ HIGHCUT="${HIGHCUT:-0}"
 WIDTH="${WIDTH:-1.0}"
 DELAY="${DELAY:-0}"
 FEEDBACK="${FEEDBACK:-0}"
+DRIVE="${DRIVE:-0}"
+RING="${RING:-0}"
+TREMOLO="${TREMOLO:-0}"
 LIMITER="${LIMITER:-1}"
 PINGPONG="${PINGPONG:-0}"
 
@@ -47,7 +50,7 @@ PLAY=(pw-play --rate 48000 --channels "$CHANNELS" --format f32 --latency "$LATEN
 [ -n "$TARGET" ] && PLAY+=(--target "$TARGET")
 PLAY+=(-)
 
-FX=(--lowcut "$LOWCUT" --highcut "$HIGHCUT" --width "$WIDTH" --delay "$DELAY" --feedback "$FEEDBACK" --guard)
+FX=(--lowcut "$LOWCUT" --highcut "$HIGHCUT" --width "$WIDTH" --delay "$DELAY" --feedback "$FEEDBACK" --drive "$DRIVE" --ring "$RING" --tremolo "$TREMOLO" --guard)
 [ "$LIMITER" = "1" ] && FX+=(--limit)
 [ "$PINGPONG" = "1" ] && FX+=(--pingpong)
 

@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
     int channels = 1, status = 0, limit = 0, pingpong = 0, guard = 0, warmup = 0;
     double mix = 1.0, gain = 1.0;
     double lowcut = 0.0, highcut = 0.0, width = 1.0, delay_ms = 0.0, feedback = 0.0;
+    double drive = 0.0, ring = 0.0, tremolo = 0.0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--channels") && i + 1 < argc) channels = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--status")) status = 1;
@@ -142,12 +143,18 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--width") && i + 1 < argc) width = atof(argv[++i]);
         else if (!strcmp(argv[i], "--delay") && i + 1 < argc) delay_ms = atof(argv[++i]);
         else if (!strcmp(argv[i], "--feedback") && i + 1 < argc) feedback = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--drive") && i + 1 < argc) drive = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--ring") && i + 1 < argc) ring = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--tremolo") && i + 1 < argc) tremolo = atof(argv[++i]);
         else if (!strcmp(argv[i], "--limit")) limit = 1;
         else if (!strcmp(argv[i], "--pingpong")) pingpong = 1;
         else if (!strcmp(argv[i], "--guard")) guard = 1;
         else if (!strcmp(argv[i], "--warmup") && i + 1 < argc) warmup = atoi(argv[++i]);
     }
     if (channels < 1 || channels > MAXCH) { fprintf(stderr, "channels must be 1 or 2\n"); return 1; }
+    if (feedback > 0.95) feedback = 0.95;
+    if (feedback < 0.0) feedback = 0.0;
+    if (gain < 0.0) gain = 0.0;
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
@@ -285,6 +292,7 @@ int main(int argc, char **argv) {
     double guard_gain = 1.0;
     int hot_blocks = 0;
     int guard_muted = 0;
+    double ring_ph = 0.0, trem_ph = 0.0;
 
     for (;;) {
         if (flush) {
@@ -358,7 +366,7 @@ int main(int argc, char **argv) {
                 float wet = y[2 * i] + tail[ch][i];
                 tail[ch][i] = y[2 * (BLK + i)];
                 float dry = inbuf[i * channels + ch];
-                wetbuf[ch][i] = (float)(gain * (mix * wet + (1.0 - mix) * dry));
+                wetbuf[ch][i] = (float)(mix * wet + (1.0 - mix) * dry);
             }
         }
         for (int i = 0; i < BLK; i++) {
@@ -392,6 +400,24 @@ int main(int argc, char **argv) {
             }
             l *= (float)guard_gain;
             if (channels > 1) r *= (float)guard_gain;
+            if (drive > 0.0) {
+                l = tanhf(l * (float)(1.0 + 8.0 * drive)) / (float)(1.0 + 3.0 * drive);
+                if (channels > 1) r = tanhf(r * (float)(1.0 + 8.0 * drive)) / (float)(1.0 + 3.0 * drive);
+            }
+            if (ring > 0.0) {
+                float m = (float)cos(ring_ph);
+                l *= m; if (channels > 1) r *= m;
+                ring_ph += 2.0 * PI * ring / rate;
+                if (ring_ph > 2.0 * PI) ring_ph -= 2.0 * PI;
+            }
+            if (tremolo > 0.0) {
+                float m = (float)(1.0 - 0.45 * (1.0 + sin(trem_ph)));
+                l *= m; if (channels > 1) r *= m;
+                trem_ph += 2.0 * PI * tremolo / rate;
+                if (trem_ph > 2.0 * PI) trem_ph -= 2.0 * PI;
+            }
+            l *= (float)gain;
+            if (channels > 1) r *= (float)gain;
             float ap = fabsf(l);
             if (channels > 1 && fabsf(r) > ap) ap = fabsf(r);
             if (ap > block_peak) block_peak = ap;

@@ -14,7 +14,7 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 make
 
 mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$SHARE/ambience" "$CONF" "$UNITDIR" "$APPS"
-cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py gen_ambience.py mcp_server.py style.css "$LIB/"
+cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py gen_ambience.py ambience_stream.py multibus.py mcp_server.py style.css "$LIB/"
 cp scripts/*.sh "$LIB/scripts/"
 chmod +x "$LIB/scripts/"*.sh "$LIB/fft_stream" "$LIB/fft_live" "$LIB/fft_conv" "$LIB/vk_fir"
 
@@ -56,9 +56,13 @@ HIGHCUT=0
 WIDTH=1.0
 DELAY=0
 FEEDBACK=0
+DRIVE=0
+RING=0
+TREMOLO=0
 LIMITER=1
 PINGPONG=0
 MODE=pipewire
+ALSA_WARNED=0
 LANG=ru
 EOF
 elif [ -f "$SHARE/irs/medium_room.wav" ] && grep -q '^IR=.*default_ir.wav$' "$CONF/config"; then
@@ -68,7 +72,7 @@ fi
 
 # add keys introduced after the first install
 if [ -f "$CONF/config" ]; then
-    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 LIMITER=1 PINGPONG=0 MODE=pipewire LANG=ru; do
+    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 DRIVE=0 RING=0 TREMOLO=0 LIMITER=1 PINGPONG=0 MODE=pipewire ALSA_WARNED=0 LANG=ru; do
         key="${kv%%=*}"
         grep -q "^$key=" "$CONF/config" || echo "$kv" >> "$CONF/config"
     done
@@ -108,6 +112,11 @@ cat > "$BIN/gpu-reverb-mcp" <<EOF
 exec /usr/bin/python3 "$LIB/mcp_server.py"
 EOF
 chmod +x "$BIN/gpu-reverb-mcp"
+cat > "$BIN/gpu-reverb-multi" <<EOF
+#!/usr/bin/env bash
+exec /usr/bin/python3 "$LIB/multibus.py" "\$@"
+EOF
+chmod +x "$BIN/gpu-reverb-multi"
 
 # systemd user unit
 cat > "$UNITDIR/gpu-reverb.service" <<EOF
