@@ -15,7 +15,13 @@
 - 45 субъектов, включая KEMAR с маленькими/большими ушами; ~2500 измерений
   на субъекта; public domain.
 - Формат: HRIR + `hrir_position` (азимут/высота). Для `scene3d.py` нужно
-  сконвертировать пары в WAV 48 кГц и занести `az`/`el` в JSON.
+  сконвертировать в WAV-пары и JSON-индекс:
+  ```bash
+  PYTHONPATH=/path/to/scipy /usr/bin/python3 scripts/cipic_to_scene.py \
+    --mat ~/.local/share/gpu-audio/hrtf/standard_hrir_database/subject_003/hrir_final.mat \
+    --out ~/.local/share/gpu-audio/hrtf/wav/subject_003
+  ```
+  Получится `hrtf_index.json` и 1250 WAV-пар (11 МБ).
 
 ```bash
 scripts/fetch_hrtf.sh ~/.local/share/gpu-audio/hrtf --yes

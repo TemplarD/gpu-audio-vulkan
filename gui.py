@@ -1470,11 +1470,11 @@ def main():
         lock = None
     app = App()
     app.show_all()
-    atexit.register(app.cleanup)
+    atexit.register(app.on_close)
 
     def on_signal(_sig, _frame):
         try:
-            app.cleanup()
+            app.on_close()
         except Exception:
             pass
         Gtk.main_quit()
@@ -1485,7 +1485,7 @@ def main():
         Gtk.main()
     finally:
         try:
-            app.cleanup()
+            app.on_close()
         except Exception:
             pass
         if lock is not None:
