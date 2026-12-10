@@ -1367,7 +1367,7 @@ class App(Gtk.Window):
             pass
         if self.running and not self._restarting:
             self._sink_ticks += 1
-            if self._sink_ticks % 20 == 0:
+            if self._sink_ticks % 10 == 0:
                 if not self.sink_running():
                     self.say(T['err_sink_lost'])
                     self.cleanup()
