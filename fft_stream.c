@@ -129,13 +129,21 @@ static void write_set(VkDevice dev, VkDescriptorSet set, VkBuffer b0, VkDeviceSi
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x]\n", argv[0]); return 1; }
     const char *ir_path = argv[1];
-    int channels = 1, status = 0;
+    int channels = 1, status = 0, limit = 0, pingpong = 0;
     double mix = 1.0, gain = 1.0;
+    double lowcut = 0.0, highcut = 0.0, width = 1.0, delay_ms = 0.0, feedback = 0.0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--channels") && i + 1 < argc) channels = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--status")) status = 1;
         else if (!strcmp(argv[i], "--mix") && i + 1 < argc) mix = atof(argv[++i]);
         else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--lowcut") && i + 1 < argc) lowcut = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--highcut") && i + 1 < argc) highcut = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--width") && i + 1 < argc) width = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--delay") && i + 1 < argc) delay_ms = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--feedback") && i + 1 < argc) feedback = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--limit")) limit = 1;
+        else if (!strcmp(argv[i], "--pingpong")) pingpong = 1;
     }
     if (channels < 1 || channels > MAXCH) { fprintf(stderr, "channels must be 1 or 2\n"); return 1; }
 #ifdef _WIN32
@@ -263,6 +271,16 @@ int main(int argc, char **argv) {
     float inbuf[MAXCH * BLK];
     int flush = 0, flush_left = 0;
 
+    // ---- post effects state ----
+    const double PI = 3.14159265358979323846;
+    double a_lp = lowcut > 0.0 ? 1.0 - exp(-2.0 * PI * lowcut / rate) : 0.0;
+    double a_hp = highcut > 0.0 ? 1.0 - exp(-2.0 * PI * highcut / rate) : 0.0;
+    int dlen = (int)(delay_ms * rate / 1000.0);
+    float *dbuf[MAXCH] = {0};
+    if (dlen > 0) for (int ch = 0; ch < channels; ch++) dbuf[ch] = calloc((size_t)dlen, sizeof(float));
+    long didx = 0;
+    double lpL = 0, lpR = 0, hpL = 0, hpR = 0;
+
     for (;;) {
         if (flush) {
             if (flush_left-- <= 0) break;
@@ -313,17 +331,55 @@ int main(int argc, char **argv) {
         VK_CHECK(vkResetFences(dev, 1, &fence));
 
         float out[MAXCH * BLK];
+        float wetbuf[MAXCH][BLK];
         for (int ch = 0; ch < channels; ch++) {
             const float *y = (const float *)bY[ch].ptr;
             for (int i = 0; i < BLK; i++) {
                 float wet = y[2 * i] + tail[ch][i];
                 tail[ch][i] = y[2 * (BLK + i)];
                 float dry = inbuf[i * channels + ch];
-                out[i * channels + ch] = (float)(gain * (mix * wet + (1.0 - mix) * dry));
-                stat_in += dry * dry;
-                stat_out += out[i * channels + ch] * out[i * channels + ch];
+                wetbuf[ch][i] = (float)(gain * (mix * wet + (1.0 - mix) * dry));
             }
         }
+        for (int i = 0; i < BLK; i++) {
+            float l = wetbuf[0][i];
+            float r = channels > 1 ? wetbuf[1][i] : 0.0f;
+            if (lowcut > 0.0) {
+                hpL += a_lp * (l - hpL); l -= (float)hpL;
+                if (channels > 1) { hpR += a_lp * (r - hpR); r -= (float)hpR; }
+            }
+            if (highcut > 0.0) {
+                lpL += a_hp * (l - lpL); l = (float)lpL;
+                if (channels > 1) { lpR += a_hp * (r - lpR); r = (float)lpR; }
+            }
+            if (channels > 1 && width != 1.0) {
+                float m = 0.5f * (l + r), s = 0.5f * (l - r);
+                l = m + s * (float)width; r = m - s * (float)width;
+            }
+            if (dlen > 0) {
+                float dl = dbuf[0][didx];
+                float dr = channels > 1 ? dbuf[1][didx] : 0.0f;
+                float in_l = l, in_r = r;
+                l += dl;
+                if (channels > 1) r += dr;
+                if (pingpong && channels > 1) {
+                    dbuf[0][didx] = in_l + dr * (float)feedback;
+                    dbuf[1][didx] = in_r + dl * (float)feedback;
+                } else {
+                    dbuf[0][didx] = in_l + dl * (float)feedback;
+                    if (channels > 1) dbuf[1][didx] = in_r + dr * (float)feedback;
+                }
+            }
+            if (limit) {
+                l = tanhf(l); if (channels > 1) r = tanhf(r);
+            }
+            float dry = inbuf[i * channels];
+            out[i * channels] = l;
+            if (channels > 1) out[i * channels + 1] = r;
+            stat_in += dry * dry;
+            stat_out += l * l + (channels > 1 ? r * r : 0.0f);
+        }
+        if (dlen > 0) didx = (didx + 1) % dlen;
         fwrite(out, 4, (size_t)BLK * channels, stdout);
         fflush(stdout);
         head = (head + 1) % parts;

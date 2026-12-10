@@ -50,6 +50,14 @@ CHANNELS=2
 MIX=0.8
 GAIN=1.0
 LATENCY=20ms
+LOWCUT=0
+HIGHCUT=0
+WIDTH=1.0
+DELAY=0
+FEEDBACK=0
+LIMITER=1
+PINGPONG=0
+LANG=ru
 EOF
 elif [ -f "$SHARE/irs/medium_room.wav" ] && grep -q '^IR=.*default_ir.wav$' "$CONF/config"; then
     # миграция старого конфига на пример IR
