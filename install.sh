@@ -94,8 +94,8 @@ case "\${1:-status}" in
   status)  systemctl --user --no-pager status gpu-reverb.service || true
            "\$LIB/scripts/gpu-reverb.sh" status || true ;;
   logs)    journalctl --user -u gpu-reverb.service -n 120 --no-pager ;;
-  panic|stop-all) "$LIB/scripts/gpu-reverb-panic.sh" ;;
-  config)  "${EDITOR:-nano}" "$CONF" ;;
+  panic|stop-all) "\$LIB/scripts/gpu-reverb-panic.sh" ;;
+  config)  "\${EDITOR:-nano}" "\$CONF/config" ;;
   *) echo "usage: gpu-reverb {start|stop|restart|enable|disable|status|logs|panic|config}" >&2; exit 2 ;;
 esac
 EOF
