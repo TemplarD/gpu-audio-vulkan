@@ -8,7 +8,7 @@ Modes:
 
 Post effects: low/high cut, stereo width, delay/echo, soft limiter.
 """
-import os, signal, subprocess, sys, threading, queue, struct, shlex, json
+import os, signal, subprocess, sys, threading, queue, struct, shlex, json, atexit, fcntl
 from array import array
 import gi
 gi.require_version('Gtk', '3.0')
@@ -20,8 +20,35 @@ LIVE = os.path.join(HERE, 'fft_live')
 SINK_SH = os.path.join(HERE, 'scripts', 'gpu-reverb.sh')
 CONF = os.path.expanduser('~/.config/gpu-reverb/config')
 OUTPUTS_CONF = os.path.expanduser('~/.config/gpu-reverb/outputs.json')
+CACHE = os.path.expanduser('~/.cache/gpu-reverb')
+PID_FILE = os.path.join(CACHE, 'audio.pids')
+LOCK_FILE = os.path.join(CACHE, 'gui.lock')
 MULTI = os.path.join(HERE, 'multibus.py')
 RATE = 48000
+
+
+def kill_stale_audio():
+    """Kill audio processes left by a crashed/closed GUI (only pids we saved)."""
+    try:
+        pids = [int(x) for x in open(PID_FILE).read().split()]
+    except Exception:
+        return
+    for pid in pids:
+        try:
+            cmd = open(f'/proc/{pid}/cmdline', 'rb').read().replace(b'\0', b' ').decode()
+        except Exception:
+            continue
+        if 'gpu-audio' not in cmd and 'fft_stream' not in cmd and 'pw-record' not in cmd and 'pw-play' not in cmd:
+            continue
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except Exception:
+            try: os.kill(pid, signal.SIGTERM)
+            except Exception: pass
+    try:
+        os.unlink(PID_FILE)
+    except Exception:
+        pass
 
 STR = {
     'ru': dict(
@@ -39,6 +66,8 @@ STR = {
         scene_playing='Фон: {}', scene_stopped='Фон остановлен',
         err_amb='Нет файла фона — запустите gen_ambience.py',
         err_sink='Не удалось создать виртуальный sink «GPU Reverb»',
+        err_sink_lost='Sink «GPU Reverb» пропал — обработка остановлена, чтобы не было петли.',
+        err_capture='Захват идёт не с «GPU Reverb», а с системного выхода — остановила, чтобы не было свиста/петли.',
         alsa_warn='ALSA-режим: микрофон → колонки. Если это колонки, а не наушники, '
                   'возникнет акустическая петля (нарастающий гул). Продолжить?',
         dont_show='Больше не показывать это предупреждение',
@@ -106,6 +135,8 @@ STR = {
         scene_playing='Bed: {}', scene_stopped='Bed stopped',
         err_amb='No ambience file — run gen_ambience.py',
         err_sink='Could not create the “GPU Reverb” virtual sink',
+        err_sink_lost='The “GPU Reverb” sink disappeared — stopped processing to avoid a feedback loop.',
+        err_capture='Capture fell back to the system output instead of “GPU Reverb” — stopped to avoid a whistle/loop.',
         alsa_warn='ALSA mode: microphone → speakers. With speakers (not headphones) '
                   'this creates acoustic feedback (growing hum). Continue?',
         dont_show='Do not show this warning again',
@@ -361,18 +392,24 @@ class App(Gtk.Window):
     def __init__(self):
         super().__init__(title=T['title'])
         load_css()
-        self.set_default_size(840, 860)
-        self.set_border_width(10)
+        self.set_default_size(900, 720)
+        self.set_border_width(6)
         self.procs = []
         self.amb = None
         self.ir_peaks = []
+        self.viz_hist = []
         self._restart_id = None
         self._restarting = False
+        self._sink_ticks = 0
         self.running = False
         self.q = queue.Queue()
+        kill_stale_audio()
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.add(outer)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(outer)
+        self.add(scroll)
 
         hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         hero.get_style_context().add_class('hero')
@@ -421,6 +458,13 @@ class App(Gtk.Window):
         self.wave.set_size_request(-1, 76)
         self.wave.connect('draw', self.draw_ir)
         wave_frame.add(self.wave)
+
+        viz_frame = Gtk.Frame(label='live / predict')
+        outer.pack_start(viz_frame, False, False, 0)
+        self.live = Gtk.DrawingArea()
+        self.live.set_size_request(-1, 86)
+        self.live.connect('draw', self.draw_live)
+        viz_frame.add(self.live)
 
         row = Gtk.Box(spacing=8)
         outer.pack_start(row, False, False, 0)
@@ -909,6 +953,51 @@ class App(Gtk.Window):
             cr.line_to(x, y)
         cr.stroke()
 
+    def draw_live(self, widget, cr):
+        w = max(1, widget.get_allocated_width())
+        h = max(1, widget.get_allocated_height())
+        cr.set_source_rgb(0.055, 0.065, 0.11)
+        cr.paint()
+        cr.set_source_rgba(0.12, 0.14, 0.22, 0.9)
+        cr.set_line_width(1)
+        cr.move_to(0, h / 2); cr.line_to(w, h / 2); cr.stroke()
+        split = int(w * 0.72)
+        cr.set_source_rgba(0.35, 0.38, 0.52, 0.6)
+        cr.move_to(split, 0); cr.line_to(split, h); cr.stroke()
+        hist = self.viz_hist
+        if not hist:
+            return
+        n = len(hist)
+        step = split / max(1, n)
+        # current input/output envelope (mirrored, like an audio editor)
+        cr.set_line_width(1.2)
+        for i, (vin, vout) in enumerate(hist):
+            x = i * step
+            a = min(1.0, vout) * (h / 2 - 3)
+            b = min(1.0, vin) * (h / 2 - 3)
+            cr.set_source_rgba(0.49, 0.36, 1.0, 0.75)
+            cr.move_to(x, h / 2 - a); cr.line_to(x, h / 2 + a)
+            cr.set_source_rgba(0.12, 0.78, 0.85, 0.55)
+            cr.move_to(x, h / 2 - b); cr.line_to(x, h / 2 + b)
+        cr.stroke()
+        # faint prediction: reverb tail from the current level + IR envelope
+        last_in, last_out = hist[-1]
+        peaks = self.ir_peaks or [1.0]
+        cr.set_source_rgba(0.78, 0.62, 1.0, 0.28)
+        cr.set_line_width(1.4)
+        for i in range(96):
+            x = split + (w - split - 1) * i / 95.0
+            k = int(i / 95.0 * (len(peaks) - 1))
+            tail = peaks[k]
+            a = last_out * (0.25 + 0.75 * tail) * (h / 2 - 3)
+            cr.move_to(x, h / 2 - a); cr.line_to(x, h / 2 + a)
+        cr.stroke()
+        cr.set_font_size(9)
+        cr.set_source_rgba(0.12, 0.78, 0.85, 0.8)
+        cr.move_to(4, 11); cr.show_text('now')
+        cr.set_source_rgba(0.78, 0.62, 1.0, 0.7)
+        cr.move_to(split + 4, 11); cr.show_text('predict')
+
     # ---------- multi-output ----------
     def load_outputs(self):
         if not os.path.exists(OUTPUTS_CONF):
@@ -1017,6 +1106,7 @@ class App(Gtk.Window):
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
         self.scene_status.set_label(label)
+        self.save_pids()
 
     def stop_ambience(self):
         amb = getattr(self, 'amb', None)
@@ -1032,6 +1122,7 @@ class App(Gtk.Window):
             self.amb = None
         if hasattr(self, 'scene_status'):
             self.scene_status.set_label(T['scene_stopped'])
+        self.save_pids()
 
     def show_help(self):
         dlg = Gtk.Dialog(title=T['help_title'], transient_for=self)
@@ -1157,22 +1248,23 @@ class App(Gtk.Window):
                 ['pw-record', '--target', 'gpu_reverb',
                  '--properties', 'stream.capture.sink=true',
                  '--rate', str(RATE), '--channels', '2', '--format', 'f32', '-'],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
             eng = subprocess.Popen(
                 [ENGINE, ir, '--channels', '2', '--status',
                  '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}'] + self.fx_args() + ['--guard', '--warmup', '2'],
-                stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             rec.stdout.close()
             play_cmd = ['pw-play', '--rate', str(RATE), '--channels', '2', '--format', 'f32']
             if sink:
                 play_cmd += ['--target', sink]
             play_cmd.append('-')
-            play = subprocess.Popen(play_cmd, stdin=eng.stdout, stderr=subprocess.DEVNULL)
+            play = subprocess.Popen(play_cmd, stdin=eng.stdout, stderr=subprocess.DEVNULL, start_new_session=True)
             eng.stdout.close()
         except FileNotFoundError as e:
             self.say(T['err_missing'] + str(e.filename))
             return
         self.procs = [rec, eng, play]
+        self.save_pids()
         self.running = True
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
@@ -1181,6 +1273,8 @@ class App(Gtk.Window):
         self.status.set_label(T['work_pw'])
         self.say(T['log_pw'])
         self.start_reader(eng)
+        self._sink_ticks = 0
+        GLib.timeout_add(700, self.verify_capture)
 
     def run_alsa(self, ir):
         args = [LIVE, '--ir', ir,
@@ -1189,11 +1283,12 @@ class App(Gtk.Window):
                 '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}',
                 '--guard']
         try:
-            p = subprocess.Popen(args, stderr=subprocess.PIPE)
+            p = subprocess.Popen(args, stderr=subprocess.PIPE, start_new_session=True)
         except FileNotFoundError:
             self.say(T['err_missing'] + 'fft_live')
             return
         self.procs = [p]
+        self.save_pids()
         self.running = True
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
@@ -1225,13 +1320,46 @@ class App(Gtk.Window):
                 if item[0] == 'status':
                     self.meter_in.set_value(min(1.0, item[1]))
                     self.meter_out.set_value(min(1.0, item[2]))
+                    self.viz_hist.append((min(1.0, item[1]), min(1.0, item[2])))
+                    if len(self.viz_hist) > 180:
+                        self.viz_hist.pop(0)
+                    self.live.queue_draw()
                 elif item[0] == 'log':
                     self.say(item[1])
                 elif item[0] == 'done':
                     self.finished(item[1])
         except queue.Empty:
             pass
+        if self.running and not self._restarting:
+            self._sink_ticks += 1
+            if self._sink_ticks % 20 == 0:
+                if not self.sink_running():
+                    self.say(T['err_sink_lost'])
+                    self.cleanup()
+                elif not self.capture_ok():
+                    self.say(T['err_capture'])
+                    self.cleanup()
         return True
+
+    def capture_ok(self):
+        try:
+            out = subprocess.run(['pw-link', '-l'], capture_output=True, text=True,
+                                 timeout=1.5).stdout
+            return 'gpu_reverb:monitor' in out and 'pw-record:input' in out
+        except Exception:
+            return False
+
+    def verify_capture(self, tries=0):
+        if not self.running or self._restarting:
+            return False
+        if self.capture_ok():
+            return False
+        if tries < 6:
+            GLib.timeout_add(200, lambda: self.verify_capture(tries + 1))
+            return False
+        self.say(T['err_capture'])
+        self.cleanup()
+        return False
 
     def finished(self, proc=None):
         if proc is not None and proc not in self.procs:
@@ -1240,22 +1368,43 @@ class App(Gtk.Window):
             self.say(T['engine_done'])
         self.cleanup()
 
+    def save_pids(self):
+        try:
+            os.makedirs(CACHE, exist_ok=True)
+            pids = [p.pid for p in self.procs]
+            amb = getattr(self, 'amb', None)
+            if amb is not None and amb.poll() is None:
+                pids.append(amb.pid)
+            open(PID_FILE, 'w').write(' '.join(str(p) for p in pids) + '\n')
+        except Exception:
+            pass
+
     def cleanup(self, keep_ambience=False):
         if not keep_ambience:
             self.stop_ambience()
         for p in self.procs:
             try:
-                if p.poll() is None:
-                    p.terminate()
+                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
             except Exception:
-                pass
+                try:
+                    if p.poll() is None:
+                        p.terminate()
+                except Exception:
+                    pass
         for p in self.procs:
             try:
                 p.wait(timeout=1)
             except Exception:
-                try: p.kill()
-                except Exception: pass
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                except Exception:
+                    try: p.kill()
+                    except Exception: pass
         self.procs = []
+        try:
+            os.unlink(PID_FILE)
+        except Exception:
+            pass
         self.running = False
         self.spinner.stop()
         self.spinner.set_visible(False)
@@ -1269,9 +1418,41 @@ class App(Gtk.Window):
 
 
 def main():
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        lock = open(LOCK_FILE, 'w')
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('GPU Reverb GUI уже запущен', file=sys.stderr)
+        return
+    except Exception:
+        lock = None
     app = App()
     app.show_all()
-    Gtk.main()
+    atexit.register(app.cleanup)
+
+    def on_signal(_sig, _frame):
+        try:
+            app.cleanup()
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    try:
+        Gtk.main()
+    finally:
+        try:
+            app.cleanup()
+        except Exception:
+            pass
+        if lock is not None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lock.close()
+            except Exception:
+                pass
 
 
 if __name__ == '__main__':
