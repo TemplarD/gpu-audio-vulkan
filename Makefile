@@ -30,6 +30,8 @@ test: all
 	python3 test_stream_stereo.py
 	python3 test_scene.py
 	python3 test_events.py
+	python3 test_scene3d.py
+	python3 test_extremes.py
 
 install: all
 	./install.sh

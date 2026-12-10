@@ -31,6 +31,7 @@ STR = {
         scene_stop='■ Фон',        scene_hint='Фон играет в GPU Reverb вместе с голосом.',
         scene_playing='Фон: {}', scene_stopped='Фон остановлен',
         err_amb='Нет файла фона — запустите gen_ambience.py',
+        err_sink='Не удалось создать виртуальный sink «GPU Reverb»',
         alsa_warn='ALSA-режим: микрофон → колонки. Если это колонки, а не наушники, '
                   'возникнет акустическая петля (нарастающий гул). Продолжить?',
         drywet='Сухой/влажный:', gain='Усиление:',
@@ -59,6 +60,7 @@ STR = {
         scene_stop='■ Bed',        scene_hint='The bed plays into GPU Reverb with your voice.',
         scene_playing='Bed: {}', scene_stopped='Bed stopped',
         err_amb='No ambience file — run gen_ambience.py',
+        err_sink='Could not create the “GPU Reverb” virtual sink',
         alsa_warn='ALSA mode: microphone → speakers. With speakers (not headphones) '
                   'this creates acoustic feedback (growing hum). Continue?',
         drywet='Dry/wet:', gain='Gain:',
@@ -216,6 +218,43 @@ def read_config_ir():
     return None
 
 
+def read_config_all():
+    d = {}
+    try:
+        for line in open(CONF, encoding='utf-8'):
+            if '=' in line and not line.lstrip().startswith('#'):
+                k, v = line.split('=', 1)
+                d[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return d
+
+
+def save_config(updates):
+    try:
+        lines = open(CONF, encoding='utf-8').read().splitlines()
+    except Exception:
+        lines = []
+    out, seen = [], set()
+    for line in lines:
+        s = line.strip()
+        if '=' in s and not s.startswith('#'):
+            k = s.split('=', 1)[0].strip()
+            if k in updates:
+                out.append(f'{k}={updates[k]}'); seen.add(k); continue
+        out.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            out.append(f'{k}={v}')
+    try:
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        tmp = CONF + '.tmp'
+        open(tmp, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+        os.replace(tmp, CONF)
+    except Exception:
+        pass
+
+
 LANG = read_lang()
 T = STR[LANG]
 
@@ -249,6 +288,8 @@ class App(Gtk.Window):
         self.procs = []
         self.amb = None
         self.ir_peaks = []
+        self._restart_id = None
+        self._restarting = False
         self.running = False
         self.q = queue.Queue()
 
@@ -404,6 +445,8 @@ class App(Gtk.Window):
         row.pack_start(self.sink_btn, False, False, 0)
         self.status = Gtk.Label(label=T['stopped'])
         row.pack_start(self.status, False, False, 10)
+        self.spinner = Gtk.Spinner()
+        row.pack_start(self.spinner, False, False, 0)
         help_btn = Gtk.Button(label=T['help'])
         help_btn.connect('clicked', lambda *_: self.show_help())
         row.pack_start(help_btn, False, False, 6)
@@ -432,12 +475,44 @@ class App(Gtk.Window):
 
         self.refresh_devices()
         self.populate_presets()
+        self.apply_config_to_ui()
         self.load_ir_peaks()
         self.say('GPU Reverb • Vulkan DSP ready')
         self.on_mode_changed(self.mode)
         self.refresh_sink_label()
         self.connect('destroy', lambda *_: self.cleanup())
         GLib.timeout_add(100, self.poll_queue)
+        GLib.idle_add(self.ensure_sink)
+
+    def apply_config_to_ui(self):
+        cfg = read_config_all()
+        def num(key, default, lo=None, hi=None):
+            try:
+                v = float(cfg.get(key, default))
+            except Exception:
+                v = default
+            if lo is not None: v = max(lo, v)
+            if hi is not None: v = min(hi, v)
+            return v
+        self.mix.set_value(num('MIX', 0.35, 0, 1))
+        self.gain.set_value(num('GAIN', 0.8, 0, 3))
+        self.lowcut.set_value(num('LOWCUT', 80, 0, 500))
+        self.highcut.set_value(num('HIGHCUT', 0, 0, 20000))
+        self.width.set_value(num('WIDTH', 1.0, 0, 2))
+        self.delay.set_value(num('DELAY', 0, 0, 300))
+        self.feedback.set_value(num('FEEDBACK', 0, 0, 0.9))
+        self.limiter.set_active(cfg.get('LIMITER', '1') != '0')
+        self.pingpong.set_active(cfg.get('PINGPONG', '0') == '1')
+        mode = cfg.get('MODE', 'pipewire')
+        if mode in ('pipewire', 'alsa'):
+            self.mode.set_active_id(mode)
+        # live parameter changes restart only the processing stage
+        for s in (self.mix, self.gain, self.lowcut, self.highcut,
+                  self.width, self.delay, self.feedback):
+            s.connect('value-changed', self.schedule_restart)
+        for cb in (self.limiter, self.pingpong):
+            cb.connect('toggled', self.schedule_restart)
+        self.ir.connect('file-set', lambda *_: self.schedule_restart())
 
     def _scale(self, grid, label, lo, hi, val, step):
         row = grid.get_property('n-rows') if False else None
@@ -462,6 +537,59 @@ class App(Gtk.Window):
         self.fx_hint.set_visible(alsa)
         if hasattr(self, 'scene_box'):
             self.scene_box.set_sensitive(not alsa)
+        self.schedule_restart()
+
+    def ensure_sink(self, attempt=0):
+        if self.mode.get_active_id() != 'pipewire':
+            return False
+        sink = self.default_sink_name()
+        if not sink:
+            # PipeWire/WirePlumber may still be starting at login
+            if attempt < 10:
+                GLib.timeout_add(300, lambda: self.ensure_sink(attempt + 1))
+            return False
+        if sink == 'gpu_reverb':
+            return False
+        if not self.sink_running():
+            self.toggle_sink()
+        return False
+
+    def schedule_restart(self, *_):
+        if not self.running or self._restarting:
+            return
+        if self._restart_id is not None:
+            try:
+                GLib.source_remove(self._restart_id)
+            except Exception:
+                pass
+        self._restart_id = GLib.timeout_add(450, self.apply_restart)
+
+    def apply_restart(self):
+        self._restart_id = None
+        if not self.running:
+            return False
+        ir = self.ir_path()
+        if ir:
+            save_config({'IR': ir})
+        save_config({
+            'MODE': self.mode.get_active_id() or 'pipewire',
+            'MIX': f'{self.mix.get_value():.3f}',
+            'GAIN': f'{self.gain.get_value():.3f}',
+            'LOWCUT': f'{self.lowcut.get_value():.1f}',
+            'HIGHCUT': f'{self.highcut.get_value():.1f}',
+            'WIDTH': f'{self.width.get_value():.2f}',
+            'DELAY': f'{self.delay.get_value():.1f}',
+            'FEEDBACK': f'{self.feedback.get_value():.3f}',
+            'LIMITER': '1' if self.limiter.get_active() else '0',
+            'PINGPONG': '1' if self.pingpong.get_active() else '0',
+        })
+        self._restarting = True
+        try:
+            self.cleanup(keep_ambience=True)
+            self.start()
+        finally:
+            self._restarting = False
+        return False
 
     def on_lang_changed(self, combo):
         lang = combo.get_active_id()
@@ -535,6 +663,7 @@ class App(Gtk.Window):
         name = combo.get_active_text()
         if name and name != T['custom'] and name in getattr(self, 'preset_paths', {}):
             self.ir.set_filename(self.preset_paths[name])
+            self.schedule_restart()
 
     def open_ir_folder(self):
         dirs = self.ir_dirs()
@@ -632,6 +761,13 @@ class App(Gtk.Window):
             return
         if not self.sink_running():
             self.toggle_sink()
+            if not self.sink_running():
+                self.scene_status.set_label(T['err_sink'])
+                return
+        if not self.running:
+            self.start()
+            if not self.running:
+                return
         self.stop_ambience()
         cmd = ('while :; do pw-play --target gpu_reverb -- "$1" '
                '>/dev/null 2>&1 || sleep 0.3; done')
@@ -736,6 +872,9 @@ class App(Gtk.Window):
                 return
             if not self.sink_running():
                 self.toggle_sink()
+                if not self.sink_running():
+                    self.say(T['err_sink'])
+                    return
             self.run_pipewire(ir, sink)
         else:
             md = Gtk.MessageDialog(transient_for=self, flags=0,
@@ -772,6 +911,7 @@ class App(Gtk.Window):
         self.running = True
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
+        self.spinner.start()
         self.status.set_label(T['work_pw'])
         self.say(T['log_pw'])
         self.start_reader(eng)
@@ -791,6 +931,7 @@ class App(Gtk.Window):
         self.running = True
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
+        self.spinner.start()
         self.status.set_label(T['work_alsa'])
         self.say(T['log_alsa'].format(self.cap.get_active_text(), self.play.get_active_text()))
         self.start_reader(p)
@@ -807,7 +948,7 @@ class App(Gtk.Window):
                         pass
                 elif line:
                     self.q.put(('log', line))
-            self.q.put(('done', None))
+            self.q.put(('done', proc))
         threading.Thread(target=loop, daemon=True).start()
 
     def poll_queue(self):
@@ -820,18 +961,21 @@ class App(Gtk.Window):
                 elif item[0] == 'log':
                     self.say(item[1])
                 elif item[0] == 'done':
-                    self.finished()
+                    self.finished(item[1])
         except queue.Empty:
             pass
         return True
 
-    def finished(self):
+    def finished(self, proc=None):
+        if proc is not None and proc not in self.procs:
+            return
         if self.running:
             self.say(T['engine_done'])
         self.cleanup()
 
-    def cleanup(self):
-        self.stop_ambience()
+    def cleanup(self, keep_ambience=False):
+        if not keep_ambience:
+            self.stop_ambience()
         for p in self.procs:
             try:
                 if p.poll() is None:
@@ -846,6 +990,7 @@ class App(Gtk.Window):
                 except Exception: pass
         self.procs = []
         self.running = False
+        self.spinner.stop()
         self.start_btn.set_sensitive(True)
         self.stop_btn.set_sensitive(False)
         self.status.set_label(T['stopped'])

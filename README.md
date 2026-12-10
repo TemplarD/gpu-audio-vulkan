@@ -89,17 +89,17 @@ Effect flags: `--lowcut HZ`, `--highcut HZ`, `--width 0..2`, `--delay MS`,
     {"input": "voice.wav", "ir": "room.wav", "pos": [-3.0, 1.0]},
     {"input": "rain.wav",  "ir_l": "hrtf_l.wav", "ir_r": "hrtf_r.wav", "pos": [2.0, 2.0]},
     {"input": "car.wav", "hrtf": [
-      {"az": -30, "ir_l": "hrtf_m30_l.wav", "ir_r": "hrtf_m30_r.wav"},
-      {"az":  30, "ir_l": "hrtf_p30_l.wav", "ir_r": "hrtf_p30_r.wav"}
-    ], "pos": [1.0, 2.0]}
+      {"az": -30, "el": 0, "ir_l": "hrtf_m30_l.wav", "ir_r": "hrtf_m30_r.wav"},
+      {"az":  30, "el": 45, "ir_l": "hrtf_p30e45_l.wav", "ir_r": "hrtf_p30e45_r.wav"}
+    ], "pos": [1.0, 2.0, 1.0]}
   ]
 }
 ```
 
 A source may use a single `ir` (applied to both channels), per-ear `ir_l`/`ir_r`
-(e.g. CIPIC / MIT KEMAR), or an `hrtf` list of azimuth-tagged pairs; the two
-nearest pairs are blended by azimuth. Walls occlude sources: line-of-sight
-blocked → −7 dB and a 900 Hz low-pass.
+(e.g. CIPIC / MIT KEMAR), or an `hrtf` list of azimuth/elevation-tagged pairs;
+the nearest pairs are blended by (az, el). Positions may be 3D (`[x,y,z]`).
+Walls occlude sources: line-of-sight blocked → −7 dB and a 900 Hz low-pass.
 
 ```bash
 python3 scene3d.py scene.json
@@ -144,7 +144,7 @@ gpu-reverb start|stop|status # control it now
 default IR and six example IRs in `~/.local/share/gpu-audio/irs/`, generates
 five ambience beds in `~/.local/share/gpu-audio/ambience/`, writes
 `~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`, `GAIN`, `LATENCY`,
-`LOWCUT`, `HIGHCUT`, `WIDTH`, `DELAY`, `FEEDBACK`, `LIMITER`, `PINGPONG`, `LANG`),
+`LOWCUT`, `HIGHCUT`, `WIDTH`, `DELAY`, `FEEDBACK`, `LIMITER`, `PINGPONG`, `MODE`, `LANG`),
 installs the `gpu-reverb.service` user unit, the `gpu-reverb-mcp` wrapper and a
 desktop entry. The daemon creates the “GPU Reverb” sink, captures its monitor,
 processes stereo on the GPU and plays to the default sink. See `docs/irs.md` for
@@ -196,10 +196,12 @@ virtual sink or ALSA devices), effects (low/high cut, stereo width, echo,
 limiter, ping-pong) and a streamer scene (highway/forest/bog/underwater/rain).
 It starts/stops processing, shows input/output RMS meters, opens the IR folder
 and has built-in RU/EN help. The UI language is selectable in the top bar and
-saved as `LANG=` in the config. In PipeWire mode it creates the virtual sink and
-feeds `pw-record → fft_stream → pw-play` (stereo) to the real default sink.
-The **Scene** tab loops an ambience bed into the same sink, so the streamer’s
-voice and the environment share one reverb.
+saved as `LANG=` in the config. On launch it creates the virtual sink
+automatically; **Start** then feeds `pw-record → fft_stream → pw-play` (stereo)
+to the real default sink. Changing mix/gain/effects/IR or the mode while running
+restarts only the processing stage (about 0.5 s dropout) and is saved to the
+config. **Scene → ▶ Bed** starts processing if needed and loops the ambience
+into the same sink, so the streamer’s voice and the environment share one reverb.
 
 ## MCP server
 
@@ -240,6 +242,8 @@ require float32 WAV output.
 | `test_stream_stereo.py` — stereo streaming | SNR **125–128 dB** |
 | `test_scene.py` — 3 sources | pan balances **+0.72 / −0.72 / 0.00** |
 | `test_events.py` — 3 timed events | peaks at **0.25 / 0.75 / 1.25 s** |
+| `test_scene3d.py` — az/el geometry, HRTF weights, 3D convolution | OK |
+| `test_extremes.py` — 0/max effects, mono/stereo, guard | OK, no failures |
 
 ## Benchmarks
 

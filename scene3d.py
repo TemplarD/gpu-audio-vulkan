@@ -63,6 +63,35 @@ def write_wav_f32(path, x, sr):
     open(path, 'wb').write(hdr + data)
 
 
+def angles(pos, listener=(0.0, 0.0, 0.0)):
+    """Return (az_deg, el_deg, distance_m) for 2D or 3D positions."""
+    lx, ly = listener[0], listener[1]
+    lz = listener[2] if len(listener) > 2 else 0.0
+    dx = pos[0] - lx
+    dy = pos[1] - ly
+    dz = (pos[2] if len(pos) > 2 else 0.0) - lz
+    d = math.sqrt(dx * dx + dy * dy + dz * dz)
+    az = math.degrees(math.atan2(dx, dy if abs(dy) > 1e-9 else 1e-9))
+    el = math.degrees(math.atan2(dz, max(math.hypot(dx, dy), 1e-6)))
+    return az, el, d
+
+
+def hrtf_weights(entries, az, el):
+    """Pick up to 4 nearest HRTF entries in (az, el) and return (entry, weight)."""
+    def dist(e):
+        da = abs(((float(e.get('az', 0)) - az + 180.0) % 360.0) - 180.0)
+        de = abs(float(e.get('el', 0)) - el)
+        # elevation matters, but azimuth is perceptually dominant
+        return math.hypot(da, de * 0.7)
+    ranked = sorted(entries, key=dist)
+    nearest = ranked[:4] if any('el' in e for e in entries) else ranked[:2]
+    if len(nearest) == 1 or dist(nearest[0]) < 1e-6:
+        return [(nearest[0], 1.0)]
+    weights = [1.0 / (dist(e) + 0.25) for e in nearest]
+    total = sum(weights)
+    return [(e, w / total) for e, w in zip(nearest, weights)]
+
+
 def conv_pair(inp, ir_l, ir_r, tmp, tag):
     """Two GPU convolutions (left/right ear) -> stereo array."""
     ql = os.path.join(tmp, tag + '_l.wav')
@@ -78,34 +107,18 @@ def conv_pair(inp, ir_l, ir_r, tmp, tag):
     return np.stack([yl[:n, 0], yr[:n, 0]], axis=1), sr
 
 
-def process_source(src, tmpdir, idx, listener=(0.0, 0.0)):
+def process_source(src, tmpdir, idx, listener=(0.0, 0.0, 0.0)):
     """GPU convolution -> (stereo ndarray, sr, used_hrtf)."""
     inp = src['input']
-    pos = src.get('pos', [0.0, 1.0])
-    az = math.degrees(math.atan2(pos[0] - listener[0], max(pos[1] - listener[1], 1e-6)))
+    pos = src.get('pos', [0.0, 1.0, 0.0])
+    az, el, _ = angles(pos, listener)
 
     hrtf = src.get('hrtf')
     if hrtf:
-        entries = sorted(hrtf, key=lambda e: e['az'])
-        lo = hi = None
-        for e in entries:
-            if e['az'] <= az:
-                lo = e
-            if e['az'] >= az and hi is None:
-                hi = e
-        if lo is None:
-            lo = hi = entries[0]
-        elif hi is None:
-            hi = entries[-1]
-        if lo is hi or abs(hi['az'] - lo['az']) < 1e-6:
-            w = [(lo, 1.0)]
-        else:
-            t = (az - lo['az']) / (hi['az'] - lo['az'])
-            t = max(0.0, min(1.0, t))
-            w = [(lo, 1.0 - t), (hi, t)]
+        weights = hrtf_weights(hrtf, az, el)
         out = None
         sr = None
-        for k, (e, wk) in enumerate(w):
+        for k, (e, wk) in enumerate(weights):
             y, sr = conv_pair(inp, e['ir_l'], e['ir_r'], tmpdir, f'src{idx}_h{k}')
             out = y * wk if out is None else out + y * wk
         return out, sr, True
@@ -154,24 +167,24 @@ def lowpass_stereo(y, sr, cutoff):
     return out
 
 
-def spatialize(y, sr, pos, listener=(0.0, 0.0), hrtf=False, walls=None):
-    dx = pos[0] - listener[0]
-    dy = pos[1] - listener[1]
-    d = math.hypot(dx, dy)
-    az = math.atan2(dx, max(dy, 1e-6))
+def spatialize(y, sr, pos, listener=(0.0, 0.0, 0.0), hrtf=False, walls=None):
+    az, el, d = angles(pos, listener)
+    # distance gain (3D)
     g = 1.0 / (1.0 + d / 1.5)
+    azr = math.atan2(pos[0] - listener[0],
+                     (pos[1] - listener[1]) if abs(pos[1] - listener[1]) > 1e-9 else 1e-9)
 
     if hrtf:
         # HRTF already encodes direction: distance gain only, no pan/ITD
         out = y * g
     else:
-        pan = (az + math.pi / 2) / math.pi
+        pan = (azr + math.pi / 2) / math.pi
         gL = math.cos(pan * math.pi / 2) * g
         gR = math.sin(pan * math.pi / 2) * g
         out = np.zeros_like(y)
         out[:, 0] = y[:, 0] * gL
         out[:, 1] = y[:, 1] * gR
-        itd = (HEAD_WIDTH / SPEED_SOUND) * math.sin(az)
+        itd = (HEAD_WIDTH / SPEED_SOUND) * math.sin(azr)
         delay = itd * sr
         if delay >= 0:
             dly = int(round(delay))
@@ -194,7 +207,7 @@ def main():
     scene = json.load(open(sys.argv[1]))
     sources = scene['sources']
     out_path = scene.get('output', 'scene.wav')
-    listener = tuple(scene.get('listener', [0.0, 0.0]))
+    listener = tuple(scene.get('listener', [0.0, 0.0, 0.0]))
     walls = scene.get('walls', [])
 
     t0 = time.time()
@@ -215,11 +228,11 @@ def main():
                 pad = max(0, len(sp) - len(mix))
                 mix = np.pad(mix, ((0, pad), (0, 0)))
                 mix[:len(sp), :] += sp[:len(mix), :]
-            pos = src.get('pos', [0, 0])
-            d = math.hypot(pos[0] - listener[0], pos[1] - listener[1])
+            pos = src.get('pos', [0, 0, 0])
+            az, el, d = angles(tuple(pos), listener)
             occ = ' OCCLUDED' if blocked(listener, tuple(pos), walls) else ''
             print(f"source {i}: {os.path.basename(src['input'])} pos={pos} "
-                  f"dist={d:.2f} m{' hrtf' if used_hrtf else ''}{occ} -> {sp.shape[1]}ch {len(sp)} frames")
+                  f"az={az:.1f} el={el:.1f} dist={d:.2f} m{' hrtf' if used_hrtf else ''}{occ} -> {sp.shape[1]}ch {len(sp)} frames")
     if mix is None or sr_out is None:
         print('no sources')
         return 1

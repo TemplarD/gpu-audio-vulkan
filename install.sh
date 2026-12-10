@@ -48,16 +48,17 @@ if [ ! -f "$CONF/config" ]; then
     cat > "$CONF/config" <<EOF
 IR=$IR_DEFAULT
 CHANNELS=2
-MIX=0.8
-GAIN=1.0
+MIX=0.35
+GAIN=0.8
 LATENCY=20ms
-LOWCUT=0
+LOWCUT=80
 HIGHCUT=0
 WIDTH=1.0
 DELAY=0
 FEEDBACK=0
 LIMITER=1
 PINGPONG=0
+MODE=pipewire
 LANG=ru
 EOF
 elif [ -f "$SHARE/irs/medium_room.wav" ] && grep -q '^IR=.*default_ir.wav$' "$CONF/config"; then
@@ -67,10 +68,12 @@ fi
 
 # add keys introduced after the first install
 if [ -f "$CONF/config" ]; then
-    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 LIMITER=1 PINGPONG=0 LANG=ru; do
+    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 LIMITER=1 PINGPONG=0 MODE=pipewire LANG=ru; do
         key="${kv%%=*}"
         grep -q "^$key=" "$CONF/config" || echo "$kv" >> "$CONF/config"
     done
+    # safer defaults for configs that still have the old "wet/loud" values
+    sed -i 's/^MIX=0\.8$/MIX=0.35/; s/^GAIN=1\.0$/GAIN=0.8/; s/^LOWCUT=0$/LOWCUT=80/' "$CONF/config"
 fi
 
 # CLI wrapper

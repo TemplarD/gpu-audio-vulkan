@@ -25,13 +25,14 @@ SERVICE = 'gpu-reverb.service'
 CONFIG_KEYS = {
     'IR': 'str', 'CHANNELS': 'int', 'MIX': 'float', 'GAIN': 'float',
     'LATENCY': 'str', 'LOWCUT': 'float', 'HIGHCUT': 'float', 'WIDTH': 'float',
-    'DELAY': 'float', 'FEEDBACK': 'float', 'LIMITER': 'int', 'PINGPONG': 'int',
-    'LANG': 'str',
+    'DELAY': 'float',    'FEEDBACK': 'float', 'LIMITER': 'int', 'PINGPONG': 'int',
+    'MODE': 'str', 'LANG': 'str',
 }
 DEFAULTS = {
-    'CHANNELS': '2', 'MIX': '0.8', 'GAIN': '1.0', 'LATENCY': '20ms',
-    'LOWCUT': '0', 'HIGHCUT': '0', 'WIDTH': '1.0', 'DELAY': '0',
-    'FEEDBACK': '0', 'LIMITER': '1', 'PINGPONG': '0', 'LANG': 'ru',
+    'CHANNELS': '2', 'MIX': '0.35', 'GAIN': '0.8', 'LATENCY': '20ms',
+    'LOWCUT': '80', 'HIGHCUT': '0', 'WIDTH': '1.0', 'DELAY': '0',
+    'FEEDBACK': '0', 'LIMITER': '1', 'PINGPONG': '0', 'MODE': 'pipewire',
+    'LANG': 'ru',
 }
 AMB_PROC = None
 
@@ -290,7 +291,7 @@ TOOLS = [
     {'name': 'gpu_start', 'description': 'Start the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_stop', 'description': 'Stop the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_restart', 'description': 'Restart the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
-    {'name': 'gpu_config', 'description': 'Get or set config keys (IR, CHANNELS, MIX, GAIN, LATENCY, LOWCUT, HIGHCUT, WIDTH, DELAY, FEEDBACK, LIMITER, PINGPONG, LANG).',
+    {'name': 'gpu_config', 'description': 'Get or set config keys (IR, CHANNELS, MIX, GAIN, LATENCY, LOWCUT, HIGHCUT, WIDTH, DELAY, FEEDBACK, LIMITER, PINGPONG, MODE, LANG).',
      'inputSchema': {'type': 'object', 'properties': {
          'action': {'type': 'string', 'enum': ['get', 'set']},
          'IR': {'type': 'string'}, 'CHANNELS': {'type': 'integer'},
@@ -299,6 +300,7 @@ TOOLS = [
          'HIGHCUT': {'type': 'number'}, 'WIDTH': {'type': 'number'},
          'DELAY': {'type': 'number'}, 'FEEDBACK': {'type': 'number'},
          'LIMITER': {'type': 'integer'}, 'PINGPONG': {'type': 'integer'},
+         'MODE': {'type': 'string', 'enum': ['pipewire', 'alsa']},
          'LANG': {'type': 'string', 'enum': ['ru', 'en']}}}},
     {'name': 'gpu_list_irs', 'description': 'List available IR WAV files.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_set_ir', 'description': 'Select an IR by preset name or path.',
