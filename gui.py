@@ -60,6 +60,7 @@ STR = {
         voice_preset='Пресет голоса:',
         scene_stop='■ Фон',        scene_hint='Фон играет в GPU Reverb вместе с голосом.',
         scene_live='∞ Живой фон', scene_live_tip='Генерировать фон бесконечно, а не зацикливать WAV-файл (чуть больше CPU).',
+        live3d='Live 3D (UDP)',
         outputs='Выходы', outputs_hint='Несколько устройств одновременно: JSON — имя, target, IR, mix, gain, эффекты. Пример в docs/multi-output.md.',
         outputs_apply='Применить', outputs_start='▶ Все выходы', outputs_stop='■ Выходы',
         outputs_status='статус: —',
@@ -129,6 +130,7 @@ STR = {
         voice_preset='Voice preset:',
         scene_stop='■ Bed',        scene_hint='The bed plays into GPU Reverb with your voice.',
         scene_live='∞ Live bed', scene_live_tip='Synthesize the bed endlessly instead of looping a WAV (a bit more CPU).',
+        live3d='Live 3D (UDP)',
         outputs='Outputs', outputs_hint='Several devices at once: JSON with name, target, IR, mix, gain, effects. See docs/multi-output.md.',
         outputs_apply='Apply', outputs_start='▶ All outputs', outputs_stop='■ Outputs',
         outputs_status='status: —',
@@ -566,6 +568,17 @@ class App(Gtk.Window):
         self.generative.set_active(True)
         self.generative.set_tooltip_text(T['tips']['scene_live'])
         page.pack_start(self.generative, False, False, 0)
+        row = Gtk.Box(spacing=8)
+        page.pack_start(row, False, False, 0)
+        self.live3d = Gtk.CheckButton(label=T['live3d'])
+        self.live3d.set_tooltip_text('UDP: echo "x y z [occlusion]" | nc -u -w0 127.0.0.1 9000')
+        row.pack_start(self.live3d, False, False, 0)
+        self.pos_port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
+        self.pos_port.set_value(9000)
+        self.pos_port.set_tooltip_text('UDP-порт для координат источника')
+        row.pack_start(self.pos_port, False, False, 0)
+        self.live3d.connect('toggled', lambda *_: self.schedule_restart())
+        self.pos_port.connect('value-changed', lambda *_: self.schedule_restart())
         self.scene_status = Gtk.Label(label=T['scene_hint'], xalign=0)
         page.pack_start(self.scene_status, False, False, 0)
 
@@ -719,6 +732,10 @@ class App(Gtk.Window):
         self.drive.set_value(num('DRIVE', 0, 0, 1))
         self.ring.set_value(num('RING', 0, 0, 60))
         self.tremolo.set_value(num('TREMOLO', 0, 0, 12))
+        pos = int(num('POS_PORT', 0, 0, 65535))
+        self.live3d.set_active(pos > 0)
+        if pos > 0:
+            self.pos_port.set_value(pos)
         self.limiter.set_active(cfg.get('LIMITER', '1') != '0')
         self.pingpong.set_active(cfg.get('PINGPONG', '0') == '1')
         mode = cfg.get('MODE', 'pipewire')
@@ -796,6 +813,7 @@ class App(Gtk.Window):
             'DRIVE': f'{self.drive.get_value():.2f}',
             'RING': f'{self.ring.get_value():.1f}',
             'TREMOLO': f'{self.tremolo.get_value():.2f}',
+            'POS_PORT': str(int(self.pos_port.get_value()) if self.live3d.get_active() else 0),
             'LIMITER': '1' if self.limiter.get_active() else '0',
             'PINGPONG': '1' if self.pingpong.get_active() else '0',
         }
@@ -994,9 +1012,9 @@ class App(Gtk.Window):
         cr.stroke()
         cr.set_font_size(9)
         cr.set_source_rgba(0.12, 0.78, 0.85, 0.8)
-        cr.move_to(4, 11); cr.show_text('now')
+        cr.move_to(4, 11); cr.show_text('сейчас' if LANG == 'ru' else 'now')
         cr.set_source_rgba(0.78, 0.62, 1.0, 0.7)
-        cr.move_to(split + 4, 11); cr.show_text('predict')
+        cr.move_to(split + 4, 11); cr.show_text('прогноз' if LANG == 'ru' else 'predict')
 
     # ---------- multi-output ----------
     def load_outputs(self):
@@ -1193,6 +1211,8 @@ class App(Gtk.Window):
              '--drive', f'{self.drive.get_value():.2f}',
              '--ring', f'{self.ring.get_value():.1f}',
              '--tremolo', f'{self.tremolo.get_value():.2f}']
+        if self.live3d.get_active():
+            a += ['--pos-udp', str(int(self.pos_port.get_value()))]
         if self.limiter.get_active():
             a.append('--limit')
         if self.pingpong.get_active():

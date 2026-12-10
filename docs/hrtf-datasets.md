@@ -8,6 +8,10 @@
 
 - **Официальная страница:** https://ece.ucdavis.edu/cipic/spatial-sound/hrtf-data
 - **Архив (MATLAB/WAV), ~170 МБ:** http://interface.cipic.ucdavis.edu/data/CIPIC_hrtf_database.zip
+- **GitHub-зеркало:** https://github.com/amini-allight/cipic-hrtf-database
+  (`.mat`, ~337 МБ с git; удобно, если официальный сайт недоступен)
+- **Локально скачано:** `~/.local/share/gpu-audio/hrtf` (симлинк на диск с данными)
+  и `/media/<диск>/projects/gpu-audio-data/hrtf`
 - 45 субъектов, включая KEMAR с маленькими/большими ушами; ~2500 измерений
   на субъекта; public domain.
 - Формат: HRIR + `hrir_position` (азимут/высота). Для `scene3d.py` нужно

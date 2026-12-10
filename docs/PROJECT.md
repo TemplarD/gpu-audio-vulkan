@@ -82,10 +82,11 @@
 
 ## 4. Ограничения
 
-- Живой позиционный тракт в PipeWire не сделан: живой режим — стерео-реверб,
-  позиционка — офлайн (`scene3d.py`/`events3d.py`).
-- HRTF: 3D-позиции и пары `az`/`el` с интерполяцией; полноценного датасета
-  CIPIC/KEMAR нет, окклюзия упрощённая (gain + ФНЧ 900 Гц).
+- Живой позиционный тракт: базовая Live 3D панорама (UDP x/y/z, distance,
+  occlusion) в `fft_stream`; полноценные движущиеся HRTF-фильтры и
+  многоголосый live-микшер — ещё в работе.
+- HRTF: CIPIC/KEMAR скачаны локально (`~/.local/share/gpu-audio/hrtf`),
+  офлайн-интерполяция по az/el; для live — упрощённая панорама.
 - Windows-фронтенд собран, но не прогнан на реальной машине.
 - TrueAudio DSP Fiji недоступен: нет ACP-устройства/прошивки, OpenCL-устройств 0.
 
@@ -108,5 +109,6 @@
 - `docs/streamer-scenes.md` — фоны и стримерские сцены.
 - `docs/multi-output.md` — несколько устройств одновременно.
 - `docs/hrtf-datasets.md` — CIPIC/KEMAR/SOFA.
+- `docs/live-3d.md` — UDP live positions (equal-power/distance/occlusion).
 - `docs/windows.md` — план Windows-порта.
 - `docs/trueaudio.md` — TrueAudio vs XMOS vs Vulkan.

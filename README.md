@@ -21,7 +21,7 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 | `gen_ambience.py` | Procedural streamer beds: highway, forest, bog, underwater, rain |
 | `ambience_stream.py` | Endless generative ambience (raw f32) for live playback |
 | `multibus.py` | Several simultaneous outputs, each with its own IR/effects |
-| `mcp_server.py` | MCP server: full app control (19 tools) |
+| `mcp_server.py` | MCP server: full app control (20 tools) |
 | `gui.py` | GTK3 panel (RU/EN, dark neon UI): IR presets, effects, scenes, meters, help |
 
 The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
@@ -217,8 +217,8 @@ hermes mcp add gpu-reverb --command /usr/bin/python3 \
   --args ~/.local/lib/gpu-audio/mcp_server.py
 ```
 
-19 tools: `gpu_status`, `gpu_start/stop/restart`, `gpu_config`,
-`gpu_list_irs`, `gpu_set_ir`, `gpu_effects`, `gpu_language`, `gpu_render`,
+20 tools: `gpu_status`, `gpu_start/stop/restart`, `gpu_config`,
+`gpu_list_irs`, `gpu_set_ir`, `gpu_effects`, `gpu_language`, `gpu_position`, `gpu_render`,
 `gpu_generate_ambience`, `gpu_play_ambience`, `gpu_stop_ambience`, `gpu_logs`,
 `gpu_multi_status`, `gpu_multi_start`, `gpu_multi_stop`, `gpu_multi_config`,
 `gpu_help`. After adding, run `/reload-mcp` (or start a new session) to load
@@ -277,12 +277,14 @@ CU reservation/QoS: during a heavy LLM prefill the audio throughput roughly halv
 
 ## Limitations
 
-- Live positional audio in PipeWire is not implemented yet: the live path is
-  stereo reverb + effects; positional rendering (`scene3d.py`, `events3d.py`) is
-  offline. The architecture is ready for a real-time renderer.
+- Live 3D panning (UDP x/y/z, distance, occlusion) is implemented in
+  `fft_stream --pos-udp`; full moving per-ear HRTF and a multi-source live
+  mixer are still future work. Positional rendering (`scene3d.py`,
+  `events3d.py`) is offline.
 - ALSA microphone path (`fft_live`) is mono.
 - HRTF supports 3D positions (`[x,y,z]`) and az/el pairs with weighted interpolation,
-  but no CIPIC/KEMAR dataset is bundled; occlusion is a gain + 900 Hz low-pass,
+  but CIPIC/KEMAR are not bundled in git (see `docs/hrtf-datasets.md`);
+  occlusion is a gain + 900 Hz low-pass,
   no diffraction.
 - `fft_stream` uses host-visible buffers (simple, slower than device-local +
   staging); FFT size fixed at 1024 (block 512).

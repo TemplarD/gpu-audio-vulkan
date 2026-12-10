@@ -9,7 +9,7 @@ Add to Hermes:
   hermes mcp add gpu-reverb --command /usr/bin/python3 \
       --args /path/to/mcp_server.py
 """
-import json, os, shutil, signal, subprocess, sys, tempfile, time, shlex
+import json, os, shutil, signal, socket, subprocess, sys, tempfile, time, shlex
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = HERE
@@ -27,13 +27,14 @@ CONFIG_KEYS = {
     'LATENCY': 'str', 'LOWCUT': 'float', 'HIGHCUT': 'float', 'WIDTH': 'float',
     'DELAY': 'float', 'FEEDBACK': 'float', 'LIMITER': 'int', 'PINGPONG': 'int',
     'DRIVE': 'float', 'RING': 'float', 'TREMOLO': 'float',
+    'POS_PORT': 'int',
     'MODE': 'str', 'LANG': 'str',
 }
 DEFAULTS = {
     'CHANNELS': '2', 'MIX': '0.35', 'GAIN': '0.8', 'LATENCY': '20ms',
     'LOWCUT': '80', 'HIGHCUT': '0', 'WIDTH': '1.0', 'DELAY': '0',
     'FEEDBACK': '0', 'LIMITER': '1', 'PINGPONG': '0', 'DRIVE': '0',
-    'RING': '0', 'TREMOLO': '0', 'MODE': 'pipewire',
+    'RING': '0', 'TREMOLO': '0', 'POS_PORT': '0', 'MODE': 'pipewire',
     'LANG': 'ru',
 }
 AMB_PROC = None
@@ -214,6 +215,19 @@ def tool_language(args):
     return f'LANG={lang} (GUI restart needed)'
 
 
+def tool_position(args):
+    x = float(args.get('x', 0.0)); y = float(args.get('y', 1.0)); z = float(args.get('z', 0.0))
+    occl = float(args.get('occlusion', 0.0))
+    port = int(args.get('port') or read_config().get('POS_PORT', 0) or 9000)
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(f'{x} {y} {z} {occl}'.encode(), ('127.0.0.1', port))
+        s.close()
+    except Exception as e:
+        return f'position send failed: {e}'
+    return f'position {x} {y} {z} occlusion={occl} -> 127.0.0.1:{port}'
+
+
 def tool_render(args):
     path = args.get('path')
     if not path or not os.path.exists(path):
@@ -335,7 +349,7 @@ TOOLS = [
     {'name': 'gpu_start', 'description': 'Start the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_stop', 'description': 'Stop the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
     {'name': 'gpu_restart', 'description': 'Restart the GPU Reverb daemon.', 'inputSchema': {'type': 'object', 'properties': {}}},
-    {'name': 'gpu_config', 'description': 'Get or set config keys (IR, CHANNELS, MIX, GAIN, LATENCY, LOWCUT, HIGHCUT, WIDTH, DELAY, FEEDBACK, DRIVE, RING, TREMOLO, LIMITER, PINGPONG, MODE, LANG).',
+    {'name': 'gpu_config', 'description': 'Get or set config keys (IR, CHANNELS, MIX, GAIN, LATENCY, LOWCUT, HIGHCUT, WIDTH, DELAY, FEEDBACK, DRIVE, RING, TREMOLO, POS_PORT, LIMITER, PINGPONG, MODE, LANG).',
      'inputSchema': {'type': 'object', 'properties': {
          'action': {'type': 'string', 'enum': ['get', 'set']},
          'IR': {'type': 'string'}, 'CHANNELS': {'type': 'integer'},
@@ -345,6 +359,7 @@ TOOLS = [
          'DELAY': {'type': 'number'}, 'FEEDBACK': {'type': 'number'},
          'DRIVE': {'type': 'number'}, 'RING': {'type': 'number'},
          'TREMOLO': {'type': 'number'},
+         'POS_PORT': {'type': 'integer'},
          'LIMITER': {'type': 'integer'}, 'PINGPONG': {'type': 'integer'},
          'MODE': {'type': 'string', 'enum': ['pipewire', 'alsa']},
          'LANG': {'type': 'string', 'enum': ['ru', 'en']}}}},
@@ -360,6 +375,10 @@ TOOLS = [
          'ring': {'type': 'number'}, 'tremolo': {'type': 'number'}}}},
     {'name': 'gpu_language', 'description': 'Set GUI language (ru/en).',
      'inputSchema': {'type': 'object', 'properties': {'lang': {'type': 'string', 'enum': ['ru', 'en']}}, 'required': ['lang']}},
+    {'name': 'gpu_position', 'description': 'Send a live 3D source position to fft_stream (x y z [occlusion]) over UDP.',
+     'inputSchema': {'type': 'object', 'properties': {'x': {'type': 'number'}, 'y': {'type': 'number'},
+                                                      'z': {'type': 'number'}, 'occlusion': {'type': 'number'},
+                                                      'port': {'type': 'integer'}}}},
     {'name': 'gpu_render', 'description': 'Render a scene/events JSON to WAV via scene3d.py/events3d.py.',
      'inputSchema': {'type': 'object', 'properties': {'path': {'type': 'string'},
                                                       'kind': {'type': 'string', 'enum': ['auto', 'scene', 'events']}},
@@ -391,6 +410,7 @@ HANDLERS = {
     'gpu_restart': tool_restart, 'gpu_config': tool_config,
     'gpu_list_irs': tool_list_irs, 'gpu_set_ir': tool_set_ir,
     'gpu_effects': tool_effects, 'gpu_language': tool_language,
+    'gpu_position': tool_position,
     'gpu_render': tool_render, 'gpu_generate_ambience': tool_generate_ambience,
     'gpu_play_ambience': tool_play_ambience, 'gpu_stop_ambience': tool_stop_ambience,
     'gpu_logs': tool_logs, 'gpu_multi_status': tool_multi_status,

@@ -4,7 +4,7 @@
 // f32le to stdout. Latency: one block (512 samples ~= 10.7 ms @ 48 kHz).
 //
 // Usage:
-//   ./fft_stream impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x]
+//   ./fft_stream impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x] [--pos-udp PORT]
 //   ffmpeg -i in.wav -f f32le -ac 2 -ar 48000 - | ./fft_stream ir.wav --channels 2 | ...
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,12 +18,52 @@
 #else
 #include <time.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
 #endif
 #include <vulkan/vulkan.h>
 
 #define FFT_N 1024
 #define BLK   512
 #define MAXCH 2
+
+#ifndef _WIN32
+static int pos_fd = -1;
+static float pos_x = 0.0f, pos_y = 1.0f, pos_z = 0.0f, pos_occl = 0.0f;
+static void pos_open(int port) {
+    if (port <= 0) return;
+    pos_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (pos_fd < 0) { perror("pos socket"); return; }
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(pos_fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+        perror("pos bind"); close(pos_fd); pos_fd = -1; return;
+    }
+    int fl = fcntl(pos_fd, F_GETFL, 0);
+    fcntl(pos_fd, F_SETFL, fl | O_NONBLOCK);
+    fprintf(stderr, "live3d: UDP positions on 127.0.0.1:%d (x y z [occlusion])\n", port);
+}
+static void pos_poll(void) {
+    if (pos_fd < 0) return;
+    char buf[256];
+    for (;;) {
+        ssize_t n = recv(pos_fd, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) break;
+        buf[n] = 0;
+        float x, y, z, o = 0.0f;
+        int got = sscanf(buf, "%f %f %f %f", &x, &y, &z, &o);
+        if (got >= 3 && isfinite(x) && isfinite(y) && isfinite(z)) {
+            pos_x = x; pos_y = y; pos_z = z;
+            pos_occl = (got >= 4 && isfinite(o)) ? o : 0.0f;
+            if (pos_occl < 0) pos_occl = 0;
+            if (pos_occl > 1) pos_occl = 1;
+        }
+    }
+}
+#endif
 
 #define VK_CHECK(x) do { VkResult _r = (x); if (_r != VK_SUCCESS) { \
     fprintf(stderr, "Vulkan error %d at %s:%d\n", _r, __FILE__, __LINE__); exit(1); } } while (0)
@@ -133,6 +173,7 @@ int main(int argc, char **argv) {
     double mix = 1.0, gain = 1.0;
     double lowcut = 0.0, highcut = 0.0, width = 1.0, delay_ms = 0.0, feedback = 0.0;
     double drive = 0.0, ring = 0.0, tremolo = 0.0;
+    int pos_port = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--channels") && i + 1 < argc) channels = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--status")) status = 1;
@@ -146,6 +187,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--drive") && i + 1 < argc) drive = atof(argv[++i]);
         else if (!strcmp(argv[i], "--ring") && i + 1 < argc) ring = atof(argv[++i]);
         else if (!strcmp(argv[i], "--tremolo") && i + 1 < argc) tremolo = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--pos-udp") && i + 1 < argc) pos_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--limit")) limit = 1;
         else if (!strcmp(argv[i], "--pingpong")) pingpong = 1;
         else if (!strcmp(argv[i], "--guard")) guard = 1;
@@ -164,6 +206,9 @@ int main(int argc, char **argv) {
     if (read_wav(ir_path, &ir)) { fprintf(stderr, "bad IR wav\n"); return 1; }
     const int rate = ir.rate;
     const long parts = (ir.frames + BLK - 1) / BLK;
+#ifndef _WIN32
+    pos_open(pos_port);
+#endif
     fprintf(stderr, "IR: %ld frames @ %d Hz, %ld partitions; %d ch; block=%d (%.1f ms)\n",
             ir.frames, rate, parts, channels, BLK, 1000.0 * BLK / rate);
 
@@ -310,6 +355,9 @@ int main(int argc, char **argv) {
             memset(inbuf, 0, (size_t)BLK * channels * 4);
             warmup--;
         }
+#ifndef _WIN32
+        pos_poll();
+#endif
         // PipeWire can hand us an uninitialized first buffer (huge/NaN values);
         // never let that reach the convolution.
         {
@@ -418,6 +466,19 @@ int main(int argc, char **argv) {
             }
             l *= (float)gain;
             if (channels > 1) r *= (float)gain;
+#ifndef _WIN32
+            if (pos_fd >= 0 && channels > 1) {
+                float py = fabsf(pos_y) > 1e-4f ? pos_y : 1e-4f;
+                float az = atan2f(pos_x, py);
+                float gl = cosf((az + 1.57079632679f) * 0.5f);
+                float gr = sinf((az + 1.57079632679f) * 0.5f);
+                float dist = sqrtf(pos_x * pos_x + pos_y * pos_y + pos_z * pos_z);
+                float att = 1.0f / (1.0f + dist);
+                float occ = 1.0f - 0.7f * pos_occl;
+                l *= gl * att * occ;
+                r *= gr * att * occ;
+            }
+#endif
             float ap = fabsf(l);
             if (channels > 1 && fabsf(r) > ap) ap = fabsf(r);
             if (ap > block_peak) block_peak = ap;
