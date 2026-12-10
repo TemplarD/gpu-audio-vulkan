@@ -1,0 +1,1 @@
+{"output": "/home/templard/gpu-audio/tmpv37x5eaw/out.wav", "listener": [0, 0], "sources": [{"input": "/home/templard/gpu-audio/tmpv37x5eaw/noise.wav", "ir": "/home/templard/gpu-audio/tmpv37x5eaw/ir.wav", "pos": [0, 2]}], "walls": [[-1, 1, 1, 1]]}

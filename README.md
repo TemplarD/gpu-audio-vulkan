@@ -13,11 +13,12 @@ runs on any Vulkan-capable GPU (AMD, NVIDIA, Intel, even llvmpipe — slowly).
 |---|---|
 | `vk_fir` | Direct FIR benchmark: throughput, GFLOPS, realtime stream count |
 | `fft_conv` | WAV→WAV convolution reverb: mono/stereo, any IR length, FFT-based |
-| `fft_stream` | Streaming convolution: raw f32le stdin → stdout, mono or stereo, block latency ~10.7 ms |
+| `fft_stream` | Streaming stereo convolution + EQ/width/echo/limiter: raw f32le stdin → stdout |
 | `fft_live` | Native ALSA capture → GPU reverb → ALSA playback (dlopen, no dev headers) |
-| `scene3d.py` | 3D scene: N sources, per-source IR, distance, equal-power pan, ITD |
+| `scene3d.py` | 3D scene: IR/HRTF, distance, pan, ITD, occlusion, HRTF interpolation |
+| `events3d.py` | Event timeline: per-event time/position/gain/IR → spatial mix |
 | `scene_viz.py` | Top-down SVG map of a scene: distances, azimuths, gains, ITD |
-| `gui.py` | GTK3 control panel: IR, mix/gain, devices, meters, virtual sink |
+| `gui.py` | GTK3 panel (RU/EN): IR presets, effects, meters, virtual sink, help |
 
 The FFT engine uses uniform partitioned convolution (frequency-domain delay line,
 FFT size 1024, block 512) with overlap-add.
@@ -55,20 +56,25 @@ stereo. Different sample rates are handled by linear IR resampling.
 
 ### Streaming (real-time capable)
 
-`fft_stream` reads raw mono float32 from stdin and writes raw float32 to stdout.
-Latency is one block (512 samples ≈ 10.7 ms at 48 kHz) plus GPU time.
+`fft_stream` reads raw interleaved float32 from stdin and writes raw float32 to
+stdout. Latency is one block (512 samples ≈ 10.7 ms at 48 kHz) plus GPU time.
 
 ```bash
-# file → reverb → file
+# file → reverb → file (mono)
 ffmpeg -i in.wav -f f32le -ac 1 -ar 48000 - | \
   ./fft_stream impulse.wav > out.f32le
 ffmpeg -f f32le -ac 1 -ar 48000 -i out.f32le out.wav
 
-# live pipe (ALSA/PipeWire tools handle the buffering)
-arecord -f FLOAT_LE -c 1 -r 48000 | \
-  ./fft_stream impulse.wav | \
-  aplay -f FLOAT_LE -c 1 -r 48000
+# stereo + effects
+pw-record --channels 2 --format f32 - | \
+  ./fft_stream impulse.wav --channels 2 --mix 0.35 --gain 1.0 \
+    --lowcut 80 --highcut 12000 --width 1.2 \
+    --delay 120 --feedback 0.3 --limit | \
+  pw-play --channels 2 --format f32 -
 ```
+
+Effect flags: `--lowcut HZ`, `--highcut HZ`, `--width 0..2`, `--delay MS`,
+`--feedback 0..0.9`, `--limit` (soft limiter), `--pingpong`.
 
 ### 3D scene
 
@@ -76,15 +82,22 @@ arecord -f FLOAT_LE -c 1 -r 48000 | \
 {
   "output": "scene_out.wav",
   "listener": [0.0, 0.0],
+  "walls": [[-1.0, 1.0, 1.0, 1.0]],
   "sources": [
     {"input": "voice.wav", "ir": "room.wav", "pos": [-3.0, 1.0]},
-    {"input": "rain.wav",  "ir_l": "hrtf_l.wav", "ir_r": "hrtf_r.wav", "pos": [2.0, 2.0]}
+    {"input": "rain.wav",  "ir_l": "hrtf_l.wav", "ir_r": "hrtf_r.wav", "pos": [2.0, 2.0]},
+    {"input": "car.wav", "hrtf": [
+      {"az": -30, "ir_l": "hrtf_m30_l.wav", "ir_r": "hrtf_m30_r.wav"},
+      {"az":  30, "ir_l": "hrtf_p30_l.wav", "ir_r": "hrtf_p30_r.wav"}
+    ], "pos": [1.0, 2.0]}
   ]
 }
 ```
 
-A source may use a single `ir` (applied to both channels) or per-ear `ir_l`/`ir_r`
-(e.g. HRTF impulse responses from CIPIC / MIT KEMAR datasets).
+A source may use a single `ir` (applied to both channels), per-ear `ir_l`/`ir_r`
+(e.g. CIPIC / MIT KEMAR), or an `hrtf` list of azimuth-tagged pairs; the two
+nearest pairs are blended by azimuth. Walls occlude sources: line-of-sight
+blocked → −7 dB and a 900 Hz low-pass.
 
 ```bash
 python3 scene3d.py scene.json
@@ -94,6 +107,27 @@ python3 scene_viz.py scene.json scene_map.svg   # top-down map + gains/ITD table
 Each source is convolved on the GPU with its own IR, then attenuated by distance,
 panned with equal-power law, delayed by a simple ITD, and summed to stereo.
 See `docs/positional-audio.md` for authoring, HRTF datasets and visualisation.
+
+### Event timeline (sound events)
+
+```json
+{
+  "output": "events.wav", "duration": 5.0, "listener": [0, 0],
+  "default_ir": "room.wav",
+  "events": [
+    {"t": 0.5, "input": "step.wav", "pos": [-2, 1], "gain": 1.0},
+    {"t": 1.2, "input": "door.wav", "pos": [ 3, 0.5], "gain": 0.8}
+  ]
+}
+```
+
+```bash
+python3 events3d.py events.json
+```
+
+One JSON event = one sound object at a time and position; each event is convolved,
+spatialized (pan/ITD or HRTF, distance, occlusion), placed and summed. This is the
+minimal object/event layer described in `docs/spatial-audio-dimensions.md`.
 
 ## Install (Linux)
 
@@ -106,10 +140,17 @@ gpu-reverb start|stop|status # control it now
 
 `install.sh` puts binaries and shaders into `~/.local/lib/gpu-audio`, creates a
 default IR and six example IRs in `~/.local/share/gpu-audio/irs/`, writes
-`~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`, `GAIN`, `LATENCY`),
+`~/.config/gpu-reverb/config` (`IR`, `CHANNELS`, `MIX`, `GAIN`, `LATENCY`,
+`LOWCUT`, `HIGHCUT`, `WIDTH`, `DELAY`, `FEEDBACK`, `LIMITER`, `PINGPONG`, `LANG`),
 installs the `gpu-reverb.service` user unit and a desktop entry. The daemon
 creates the “GPU Reverb” sink, captures its monitor, processes stereo on the GPU
-and plays to the default sink. See `docs/irs.md` for IR basics and recipes.
+and plays to the default sink. See `docs/irs.md` for IR basics and recipes, and
+`docs/PROJECT.md` for the project map/roadmap.
+
+**Important:** do not set “GPU Reverb” as the *default* output. Keep the real
+speakers as default and select “GPU Reverb” only inside applications. If the
+default sink is `gpu_reverb`, the daemon/GUI refuses to start (feedback loop →
+growing hum).
 
 ## Native system audio (Linux)
 
@@ -141,10 +182,13 @@ scripts/gpu-reverb.sh stop
 python3 gui.py
 ```
 
-The panel selects the IR, mix/gain, mode (PipeWire virtual sink or ALSA devices),
-starts/stops processing and shows input/output RMS meters. In PipeWire mode it
-creates the virtual sink for you and feeds `pw-record → fft_stream → pw-play`
-(stereo).
+The panel selects the IR (with six presets), dry/wet and gain, mode (PipeWire
+virtual sink or ALSA devices), and effects (low/high cut, stereo width, echo,
+limiter, ping-pong). It starts/stops processing, shows input/output RMS meters,
+opens the IR folder and has built-in RU/EN help. The UI language is selectable
+in the top bar and saved as `LANG=` in the config. In PipeWire mode it creates
+the virtual sink and feeds `pw-record → fft_stream → pw-play` (stereo) to the
+real default sink.
 
 ## Windows
 
@@ -195,12 +239,15 @@ CU reservation/QoS: during a heavy LLM prefill the audio throughput roughly halv
 
 ## Limitations
 
-- `fft_stream` is mono; stereo needs two instances (or extend the shader).
-- No HRTF dataset yet: panning is equal-power + ITD, not binaural filtering.
-- Offline tools use host-visible buffers (simple, but slower than device-local
-  + staging).
-- FFT size is fixed at 1024 (block 512); longer blocks would need a bigger shader
-  and more shared memory.
+- Live positional audio in PipeWire is not implemented yet: the live path is
+  stereo reverb + effects; positional rendering (`scene3d.py`, `events3d.py`) is
+  offline. The architecture is ready for a real-time renderer.
+- ALSA microphone path (`fft_live`) is mono.
+- HRTF is 2D (azimuth): pairs are blended by azimuth; no CIPIC/KEMAR dataset or
+  elevation is bundled. Occlusion is a gain + 900 Hz low-pass, no diffraction.
+- `fft_stream` uses host-visible buffers (simple, slower than device-local +
+  staging); FFT size fixed at 1024 (block 512).
+- Windows front-end is compile-checked but not run on a real Windows machine.
 
 ## Background: AMD TrueAudio
 

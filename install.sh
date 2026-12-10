@@ -14,7 +14,7 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 make
 
 mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$CONF" "$UNITDIR" "$APPS"
-cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py gen_irs.py "$LIB/"
+cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py "$LIB/"
 cp scripts/*.sh "$LIB/scripts/"
 chmod +x "$LIB/scripts/"*.sh "$LIB/fft_stream" "$LIB/fft_live" "$LIB/fft_conv" "$LIB/vk_fir"
 
@@ -62,6 +62,14 @@ EOF
 elif [ -f "$SHARE/irs/medium_room.wav" ] && grep -q '^IR=.*default_ir.wav$' "$CONF/config"; then
     # миграция старого конфига на пример IR
     sed -i "s|^IR=.*default_ir.wav$|IR=$SHARE/irs/medium_room.wav|" "$CONF/config"
+fi
+
+# add keys introduced after the first install
+if [ -f "$CONF/config" ]; then
+    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 LIMITER=1 PINGPONG=0 LANG=ru; do
+        key="${kv%%=*}"
+        grep -q "^$key=" "$CONF/config" || echo "$kv" >> "$CONF/config"
+    done
 fi
 
 # CLI wrapper
