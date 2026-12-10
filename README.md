@@ -277,8 +277,9 @@ CU reservation/QoS: during a heavy LLM prefill the audio throughput roughly halv
   stereo reverb + effects; positional rendering (`scene3d.py`, `events3d.py`) is
   offline. The architecture is ready for a real-time renderer.
 - ALSA microphone path (`fft_live`) is mono.
-- HRTF is 2D (azimuth): pairs are blended by azimuth; no CIPIC/KEMAR dataset or
-  elevation is bundled. Occlusion is a gain + 900 Hz low-pass, no diffraction.
+- HRTF supports 3D positions (`[x,y,z]`) and az/el pairs with weighted interpolation,
+  but no CIPIC/KEMAR dataset is bundled; occlusion is a gain + 900 Hz low-pass,
+  no diffraction.
 - `fft_stream` uses host-visible buffers (simple, slower than device-local +
   staging); FFT size fixed at 1024 (block 512).
 - ALSA mic→speakers is an acoustic loop; use headphones. `--guard` mutes when
