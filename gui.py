@@ -446,6 +446,8 @@ class App(Gtk.Window):
         self.status = Gtk.Label(label=T['stopped'])
         row.pack_start(self.status, False, False, 10)
         self.spinner = Gtk.Spinner()
+        self.spinner.set_no_show_all(True)
+        self.spinner.set_visible(False)
         row.pack_start(self.spinner, False, False, 0)
         help_btn = Gtk.Button(label=T['help'])
         help_btn.connect('clicked', lambda *_: self.show_help())
@@ -911,6 +913,7 @@ class App(Gtk.Window):
         self.running = True
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
+        self.spinner.set_visible(True)
         self.spinner.start()
         self.status.set_label(T['work_pw'])
         self.say(T['log_pw'])
@@ -931,6 +934,7 @@ class App(Gtk.Window):
         self.running = True
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
+        self.spinner.set_visible(True)
         self.spinner.start()
         self.status.set_label(T['work_alsa'])
         self.say(T['log_alsa'].format(self.cap.get_active_text(), self.play.get_active_text()))
@@ -991,6 +995,7 @@ class App(Gtk.Window):
         self.procs = []
         self.running = False
         self.spinner.stop()
+        self.spinner.set_visible(False)
         self.start_btn.set_sensitive(True)
         self.stop_btn.set_sensitive(False)
         self.status.set_label(T['stopped'])
