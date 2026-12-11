@@ -44,6 +44,8 @@ def kill_stale_audio():
     except Exception:
         return
     for pid in pids:
+        if pid == os.getpid():
+            continue
         try:
             cmd = open(f'/proc/{pid}/cmdline', 'rb').read().replace(b'\0', b' ').decode()
         except Exception:

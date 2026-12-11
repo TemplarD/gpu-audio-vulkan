@@ -110,5 +110,6 @@
 - `docs/multi-output.md` — несколько устройств одновременно.
 - `docs/hrtf-datasets.md` — CIPIC/KEMAR/SOFA.
 - `docs/live-3d.md` — UDP live positions (equal-power/distance/occlusion).
+- `docs/ambisonics.md` — FOA encode/decode/rotate (задел HOA/scene v2).
 - `docs/windows.md` — план Windows-порта.
 - `docs/trueaudio.md` — TrueAudio vs XMOS vs Vulkan.

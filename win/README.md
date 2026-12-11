@@ -10,6 +10,12 @@ testing on a real Windows machine.
 
 ## Build
 
+Из Linux одной командой:
+
+```bash
+./build.sh /tmp/fft_wasapi.exe
+```
+
 ### Engine (`fft_stream.exe`)
 
 MSVC (recommended):
