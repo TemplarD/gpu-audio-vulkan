@@ -6,6 +6,8 @@ HERE="$(dirname "$SELF")"
 for pat in \
   "$HOME/.local/lib/gpu-audio/gui.py" \
   "$HOME/gpu-audio/gui.py" \
+  "/usr/bin/python3 gui.py" \
+  "python3 gui.py" \
   "$HOME/.local/lib/gpu-audio/fft_stream" \
   "$HOME/gpu-audio/fft_stream" \
   "$HOME/.local/lib/gpu-audio/fft_live" \
@@ -19,6 +21,8 @@ sleep 1
 for pat in \
   "$HOME/.local/lib/gpu-audio/gui.py" \
   "$HOME/gpu-audio/gui.py" \
+  "/usr/bin/python3 gui.py" \
+  "python3 gui.py" \
   "$HOME/.local/lib/gpu-audio/fft_stream" \
   "$HOME/gpu-audio/fft_stream" \
   "$HOME/.local/lib/gpu-audio/fft_live" \

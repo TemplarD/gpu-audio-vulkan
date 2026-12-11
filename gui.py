@@ -8,7 +8,7 @@ Modes:
 
 Post effects: low/high cut, stereo width, delay/echo, soft limiter.
 """
-import os, signal, subprocess, sys, threading, queue, struct, shlex, json, atexit, fcntl, socket
+import os, signal, subprocess, sys, threading, queue, struct, shlex, json, atexit, fcntl, socket, time
 from array import array
 import gi
 gi.require_version('Gtk', '3.0')
@@ -23,8 +23,18 @@ OUTPUTS_CONF = os.path.expanduser('~/.config/gpu-reverb/outputs.json')
 CACHE = os.path.expanduser('~/.cache/gpu-reverb')
 PID_FILE = os.path.join(CACHE, 'audio.pids')
 LOCK_FILE = os.path.join(CACHE, 'gui.lock')
+APP_LOG = os.path.join(CACHE, 'app.log')
 MULTI = os.path.join(HERE, 'multibus.py')
 RATE = 48000
+
+
+def trace(msg):
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(APP_LOG, 'a', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%H:%M:%S")} [{os.getpid()}] {msg}\n')
+    except Exception:
+        pass
 
 
 def _child_setup():
@@ -35,6 +45,33 @@ def _child_setup():
         libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
     except Exception:
         pass
+
+
+def kill_old_guis():
+    """Remove old GUI instances that predate the single-instance lock."""
+    me = os.getpid()
+    for name in os.listdir('/proc'):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        try:
+            cmd = open(f'/proc/{pid}/cmdline', 'rb').read().replace(b'\0', b' ').decode()
+        except Exception:
+            continue
+        if not cmd.rstrip().endswith('gui.py'):
+            continue
+        try:
+            cwd = os.readlink(f'/proc/{pid}/cwd')
+        except Exception:
+            cwd = ''
+        if cwd not in (HERE, os.path.expanduser('~/.local/lib/gpu-audio')):
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
 
 
 def kill_stale_audio():
@@ -421,7 +458,9 @@ class App(Gtk.Window):
         self._sink_manual_off = False
         self.running = False
         self.q = queue.Queue()
+        kill_old_guis()
         kill_stale_audio()
+        trace('App init')
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         scroll = Gtk.ScrolledWindow()
@@ -701,6 +740,7 @@ class App(Gtk.Window):
         log_expander.set_expanded(False)
         log_expander.add(sw)
         outer.pack_start(log_expander, False, False, 0)
+        self.log_expander = log_expander
 
         self.refresh_devices()
         self.populate_presets()
@@ -830,6 +870,11 @@ class App(Gtk.Window):
     def say(self, text):
         end = self.logbuf.get_end_iter()
         self.logbuf.insert(end, text.rstrip() + '\n')
+        if any(x in text for x in ('ОШИБКА', 'ERROR', 'остановлена', 'stopped to avoid')):
+            try:
+                self.log_expander.set_expanded(True)
+            except Exception:
+                pass
 
     def on_mode_changed(self, combo):
         alsa = combo.get_active_id() == 'alsa'
@@ -1289,14 +1334,18 @@ class App(Gtk.Window):
         self.sink_btn.set_label(T['sink_on'] if self.sink_running() else T['sink_off'])
 
     def start_sink(self):
+        trace('start_sink')
         r = subprocess.run(['bash', SINK_SH, 'start'], capture_output=True, text=True)
         self.say(r.stdout.strip() or r.stderr.strip())
+        trace(f'start_sink rc={r.returncode} out={r.stdout.strip()} err={r.stderr.strip()}')
         self.refresh_sink_label()
         return self.sink_running()
 
     def stop_sink(self):
+        trace('stop_sink')
         r = subprocess.run(['bash', SINK_SH, 'stop'], capture_output=True, text=True)
         self.say(r.stdout.strip() or r.stderr.strip())
+        trace(f'stop_sink rc={r.returncode} out={r.stdout.strip()}')
         self.refresh_sink_label()
 
     def toggle_sink(self):
@@ -1309,11 +1358,9 @@ class App(Gtk.Window):
             self.start_sink()
 
     def auto_sink_tick(self):
-        # Keep the virtual sink available while the GUI is open.  The user can
-        # still switch it off explicitly; that choice is respected until the
-        # next Start / app launch.
         if self.mode.get_active_id() == 'pipewire' and not self._sink_manual_off:
             if not self.sink_running():
+                trace('auto_sink_tick: sink missing -> start')
                 self.start_sink()
         return True
 
@@ -1339,6 +1386,7 @@ class App(Gtk.Window):
 
     # ---------- run ----------
     def start(self):
+        trace(f'start called running={self.running} mode={self.mode.get_active_id()}')
         if self.running:
             return
         self.save_ui_config()
@@ -1412,6 +1460,7 @@ class App(Gtk.Window):
         self.procs = [rec, eng, play]
         self.save_pids()
         self.running = True
+        trace(f'pipewire started pids={[p.pid for p in self.procs]}')
         self.start_btn.set_sensitive(False)
         self.stop_btn.set_sensitive(True)
         self.spinner.set_visible(True)
@@ -1497,11 +1546,15 @@ class App(Gtk.Window):
             self._sink_ticks += 1
             if self._sink_ticks % 10 == 0:
                 if not self.sink_running():
+                    trace('watchdog: sink missing -> cleanup')
                     self.say(T['err_sink_lost'])
                     self.cleanup()
+                    self.status.set_label(T['err_sink_lost'])
                 elif not self.capture_ok():
+                    trace('watchdog: capture wrong -> cleanup')
                     self.say(T['err_capture'])
                     self.cleanup()
+                    self.status.set_label(T['err_capture'])
         return True
 
     def capture_ok(self):
@@ -1522,11 +1575,13 @@ class App(Gtk.Window):
             return False
         self.say(T['err_capture'])
         self.cleanup()
+        self.status.set_label(T['err_capture'])
         return False
 
     def finished(self, proc=None):
         if proc is not None and proc not in self.procs:
             return
+        trace(f'finished proc={getattr(proc, "pid", None)} running={self.running}')
         if self.running:
             self.say(T['engine_done'])
         self.cleanup()
@@ -1543,6 +1598,7 @@ class App(Gtk.Window):
             pass
 
     def cleanup(self, keep_ambience=False):
+        trace(f'cleanup keep_ambience={keep_ambience} running={self.running} procs={len(self.procs)}')
         if not keep_ambience:
             self.stop_ambience()
         for p in self.procs:
@@ -1576,6 +1632,7 @@ class App(Gtk.Window):
         self.status.set_label(T['stopped'])
 
     def on_close(self, *_):
+        trace('on_close')
         # Closing the window must not leave a silent/whistling process behind.
         self.cleanup()
         self.stop_ambience()
