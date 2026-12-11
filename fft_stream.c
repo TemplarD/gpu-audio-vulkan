@@ -169,7 +169,7 @@ static void write_set(VkDevice dev, VkDescriptorSet set, VkBuffer b0, VkDeviceSi
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s impulse.wav [--channels 1|2] [--status] [--mix 0..1] [--gain x]\n", argv[0]); return 1; }
     const char *ir_path = argv[1];
-    int channels = 1, status = 0, limit = 0, pingpong = 0, guard = 0, warmup = 0;
+    int channels = 1, status = 0, limit = 0, pingpong = 0, guard = 0, warmup = 0, viz = 0;
     double mix = 1.0, gain = 1.0;
     double lowcut = 0.0, highcut = 0.0, width = 1.0, delay_ms = 0.0, feedback = 0.0;
     double drive = 0.0, ring = 0.0, tremolo = 0.0;
@@ -177,6 +177,7 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--channels") && i + 1 < argc) channels = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--status")) status = 1;
+        else if (!strcmp(argv[i], "--viz")) viz = 1;
         else if (!strcmp(argv[i], "--mix") && i + 1 < argc) mix = atof(argv[++i]);
         else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
         else if (!strcmp(argv[i], "--lowcut") && i + 1 < argc) lowcut = atof(argv[++i]);
@@ -408,6 +409,8 @@ int main(int argc, char **argv) {
         float out[MAXCH * BLK];
         float wetbuf[MAXCH][BLK];
         float block_peak = 0.0f;
+#define VIZ_BINS 32
+        float viz_in[VIZ_BINS] = {0}, viz_out[VIZ_BINS] = {0};
         for (int ch = 0; ch < channels; ch++) {
             const float *y = (const float *)bY[ch].ptr;
             for (int i = 0; i < BLK; i++) {
@@ -479,6 +482,15 @@ int main(int argc, char **argv) {
                 r *= gr * att * occ;
             }
 #endif
+            if (viz) {
+                int b = i * VIZ_BINS / BLK;
+                float ai = fabsf(inbuf[i * channels]);
+                if (channels > 1 && fabsf(inbuf[i * channels + 1]) > ai) ai = fabsf(inbuf[i * channels + 1]);
+                float ao = fabsf(l);
+                if (channels > 1 && fabsf(r) > ao) ao = fabsf(r);
+                if (ai > viz_in[b]) viz_in[b] = ai;
+                if (ao > viz_out[b]) viz_out[b] = ao;
+            }
             float ap = fabsf(l);
             if (channels > 1 && fabsf(r) > ap) ap = fabsf(r);
             if (ap > block_peak) block_peak = ap;
@@ -503,6 +515,13 @@ int main(int argc, char **argv) {
                     if (!guard_muted) { fprintf(stderr, "GUARD: muted (feedback?)\n"); guard_muted = 1; }
                 }
             }
+        }
+        if (viz) {
+            fprintf(stderr, "VIZ");
+            for (int b = 0; b < VIZ_BINS; b++)
+                fprintf(stderr, " %.3f %.3f", viz_in[b], viz_out[b]);
+            fprintf(stderr, "\n");
+            fflush(stderr);
         }
         fwrite(out, 4, (size_t)BLK * channels, stdout);
         fflush(stdout);

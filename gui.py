@@ -410,6 +410,7 @@ class App(Gtk.Window):
         self.amb = None
         self.ir_peaks = []
         self.viz_hist = []
+        self.viz_has_peaks = False
         self._restart_id = None
         self._restarting = False
         self._sink_ticks = 0
@@ -1282,7 +1283,7 @@ class App(Gtk.Window):
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
                 preexec_fn=_child_setup)
             eng = subprocess.Popen(
-                [ENGINE, ir, '--channels', '2', '--status',
+                [ENGINE, ir, '--channels', '2', '--status', '--viz',
                  '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}'] + self.fx_args() + ['--guard', '--warmup', '2'],
                 stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                 preexec_fn=_child_setup)
@@ -1341,7 +1342,14 @@ class App(Gtk.Window):
                     try:
                         _, a, b = line.split()
                         self.q.put(('status', float(a), float(b)))
-                    except ValueError:
+                    except Exception:
+                        pass
+                elif line.startswith('VIZ '):
+                    try:
+                        vals = [float(x) for x in line.split()[1:]]
+                        if len(vals) >= 4:
+                            self.q.put(('peaks', list(zip(vals[0::2], vals[1::2]))))
+                    except Exception:
                         pass
                 elif line:
                     self.q.put(('log', line))
@@ -1355,9 +1363,16 @@ class App(Gtk.Window):
                 if item[0] == 'status':
                     self.meter_in.set_value(min(1.0, item[1]))
                     self.meter_out.set_value(min(1.0, item[2]))
-                    self.viz_hist.append((min(1.0, item[1]), min(1.0, item[2])))
-                    if len(self.viz_hist) > 180:
-                        self.viz_hist.pop(0)
+                    if not self.viz_has_peaks:
+                        self.viz_hist.append((min(1.0, item[1]), min(1.0, item[2])))
+                        if len(self.viz_hist) > 180:
+                            self.viz_hist.pop(0)
+                        self.live.queue_draw()
+                elif item[0] == 'peaks':
+                    self.viz_has_peaks = True
+                    self.viz_hist.extend(item[1])
+                    if len(self.viz_hist) > 1024:
+                        self.viz_hist = self.viz_hist[-1024:]
                     self.live.queue_draw()
                 elif item[0] == 'log':
                     self.say(item[1])
@@ -1448,10 +1463,15 @@ class App(Gtk.Window):
         self.status.set_label(T['stopped'])
 
     def on_close(self, *_):
-        # Closing the window must not leave a silent/whistling sink behind.
+        # Closing the window must not leave a silent/whistling process behind.
         self.cleanup()
         self.stop_ambience()
         self.stop_sink()
+        try:
+            if Gtk.main_level() > 0:
+                Gtk.main_quit()
+        except Exception:
+            pass
 
     def stop(self):
         self.cleanup()
