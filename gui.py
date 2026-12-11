@@ -8,7 +8,7 @@ Modes:
 
 Post effects: low/high cut, stereo width, delay/echo, soft limiter.
 """
-import os, signal, subprocess, sys, threading, queue, struct, shlex, json, atexit, fcntl
+import os, signal, subprocess, sys, threading, queue, struct, shlex, json, atexit, fcntl, socket
 from array import array
 import gi
 gi.require_version('Gtk', '3.0')
@@ -72,7 +72,7 @@ STR = {
         voice_preset='Пресет голоса:',
         scene_stop='■ Фон',        scene_hint='Фон играет в GPU Reverb вместе с голосом.',
         scene_live='∞ Живой фон', scene_live_tip='Генерировать фон бесконечно, а не зацикливать WAV-файл (чуть больше CPU).',
-        live3d='Live 3D (UDP)',
+        live3d='Live 3D (UDP)', pos='Позиция источника',
         outputs='Выходы', outputs_hint='Несколько устройств одновременно: JSON — имя, target, IR, mix, gain, эффекты. Пример в docs/multi-output.md.',
         outputs_apply='Применить', outputs_start='▶ Все выходы', outputs_stop='■ Выходы',
         outputs_status='статус: —',
@@ -143,7 +143,7 @@ STR = {
         voice_preset='Voice preset:',
         scene_stop='■ Bed',        scene_hint='The bed plays into GPU Reverb with your voice.',
         scene_live='∞ Live bed', scene_live_tip='Synthesize the bed endlessly instead of looping a WAV (a bit more CPU).',
-        live3d='Live 3D (UDP)',
+        live3d='Live 3D (UDP)', pos='Source position',
         outputs='Outputs', outputs_hint='Several devices at once: JSON with name, target, IR, mix, gain, effects. See docs/multi-output.md.',
         outputs_apply='Apply', outputs_start='▶ All outputs', outputs_stop='■ Outputs',
         outputs_status='status: —',
@@ -611,6 +611,18 @@ class App(Gtk.Window):
         row.pack_start(self.pos_port, False, False, 0)
         self.live3d.connect('toggled', lambda *_: self.schedule_restart())
         self.pos_port.connect('value-changed', lambda *_: self.schedule_restart())
+
+        pos_exp = Gtk.Expander(label=T['pos'])
+        pos_exp.set_expanded(False)
+        page.pack_start(pos_exp, False, False, 0)
+        pos_grid = Gtk.Grid(column_spacing=6, row_spacing=1, margin=2)
+        pos_exp.add(pos_grid)
+        self.pos_x = self._position_scale(pos_grid, 'X', -5, 5, 0, 0)
+        self.pos_y = self._position_scale(pos_grid, 'Y', 0, 5, 1, 1)
+        self.pos_z = self._position_scale(pos_grid, 'Z', -2, 2, 0, 2)
+        self.pos_occl = self._position_scale(pos_grid, 'OCC', 0, 1, 0, 3)
+        for s in (self.pos_x, self.pos_y, self.pos_z, self.pos_occl):
+            s.connect('value-changed', self.send_position)
         self.scene_status = Gtk.Label(label=T['scene_hint'], xalign=0)
         page.pack_start(self.scene_status, False, False, 0)
 
@@ -793,6 +805,26 @@ class App(Gtk.Window):
         s.set_value(val); s.set_size_request(240, -1); s.set_draw_value(True)
         grid.attach(s, 1, n, 1, 1)
         return s
+
+    def _position_scale(self, grid, label, lo, hi, val, row):
+        grid.attach(Gtk.Label(label=label), 0, row, 1, 1)
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 0.05)
+        s.set_value(val); s.set_size_request(260, -1); s.set_draw_value(True)
+        grid.attach(s, 1, row, 1, 1)
+        return s
+
+    def send_position(self, *_):
+        if not getattr(self, 'live3d', None) or not self.live3d.get_active():
+            return
+        try:
+            port = int(self.pos_port.get_value())
+            msg = (f'{self.pos_x.get_value():.2f} {self.pos_y.get_value():.2f} '
+                   f'{self.pos_z.get_value():.2f} {self.pos_occl.get_value():.2f}')
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.sendto(msg.encode(), ('127.0.0.1', port))
+            s.close()
+        except Exception:
+            pass
 
     # ---------- helpers ----------
     def say(self, text):
@@ -1039,7 +1071,7 @@ class App(Gtk.Window):
         # Prediction: current recent peak + selected IR tail, scaled by the
         # current mix/gain settings.  This makes the faint curve react to the
         # controls instead of following only the last processed sample.
-        recent = hist[-64:]
+        recent = hist[-256:]
         base = max((max(v[0], v[1]) for v in recent), default=0.0)
         try:
             mix = self.mix.get_value()
@@ -1389,6 +1421,8 @@ class App(Gtk.Window):
         self.start_reader(eng)
         self._sink_ticks = 0
         GLib.timeout_add(700, self.verify_capture)
+        if self.live3d.get_active():
+            GLib.timeout_add(500, self.send_position)
 
     def run_alsa(self, ir):
         args = [LIVE, '--ir', ir,
