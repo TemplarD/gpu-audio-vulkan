@@ -88,13 +88,14 @@ STR = {
         lowcut='Срез низов, Гц', highcut='Срез верхов, Гц', width='Ширина',
         delay='Эхо, мс', feedback='Повторы', limiter='Лимитер', pingpong='Пинг-понг',
         drive='Драйв', ring='Кольцо, Гц', tremolo='Тремоло, Гц',
-        start='▶ Старт', stop='■ Стоп', sink_on='Виртуальный sink: вкл',
+        start='▶ Старт', stop='■ Стоп', log='Лог', sink_on='Виртуальный sink: вкл',
         sink_off='Виртуальный sink: выкл', help='? Справка', close='Закрыть',
         stopped='остановлено', work_pw='работает (PipeWire)', work_alsa='работает (ALSA)',
         err_ir='IR-файл не найден', err_missing='не найден: ',
         err_fb='ОШИБКА: «GPU Reverb» выбран устройством вывода по умолчанию — это '
                'создаёт петлю и нарастающий гул. Оставьте системным выходом колонки, '
                'а «GPU Reverb» выбирайте только в приложениях.',
+        log_fb_fallback='Системный выход оказался «GPU Reverb»; играю в реальный выход: {}',
         err_no_sink='ОШИБКА: не удалось определить реальное устройство вывода. '
                     'Проверьте PipeWire/WirePlumber и выберите колонки по умолчанию.',
         log_pw='PipeWire: apps → GPU Reverb → fft_stream → колонки',
@@ -158,13 +159,14 @@ STR = {
         lowcut='Low cut, Hz', highcut='High cut, Hz', width='Width',
         delay='Echo, ms', feedback='Feedback', limiter='Limiter', pingpong='Ping-pong',
         drive='Drive', ring='Ring mod, Hz', tremolo='Tremolo, Hz',
-        start='▶ Start', stop='■ Stop', sink_on='Virtual sink: on',
+        start='▶ Start', stop='■ Stop', log='Log', sink_on='Virtual sink: on',
         sink_off='Virtual sink: off', help='? Help', close='Close',
         stopped='stopped', work_pw='running (PipeWire)', work_alsa='running (ALSA)',
         err_ir='IR file not found', err_missing='not found: ',
         err_fb='ERROR: “GPU Reverb” is the default output device — this creates a '
                'feedback loop and a growing hum. Keep the real speakers as the system '
                'output and select “GPU Reverb” only inside applications.',
+        log_fb_fallback='The default output was “GPU Reverb”; using the real output: {}',
         err_no_sink='ERROR: cannot determine the real output device. Check '
                     'PipeWire/WirePlumber and set the speakers as default.',
         log_pw='PipeWire: apps → GPU Reverb → fft_stream → speakers',
@@ -406,8 +408,8 @@ class App(Gtk.Window):
     def __init__(self):
         super().__init__(title=T['title'])
         load_css()
-        self.set_default_size(900, 720)
-        self.set_border_width(6)
+        self.set_default_size(880, 640)
+        self.set_border_width(4)
         self.procs = []
         self.amb = None
         self.ir_peaks = []
@@ -416,22 +418,24 @@ class App(Gtk.Window):
         self._restart_id = None
         self._restarting = False
         self._sink_ticks = 0
+        self._sink_manual_off = False
         self.running = False
         self.q = queue.Queue()
         kill_stale_audio()
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.add(outer)
         self.add(scroll)
 
-        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         hero.get_style_context().add_class('hero')
         ht = Gtk.Label(label='GPU REVERB', xalign=0)
         ht.get_style_context().add_class('hero-title')
-        hs = Gtk.Label(label='Vulkan convolution • streamer audio • IR / HRTF', xalign=0)
+        hs = Gtk.Label(label='Vulkan convolution • IR / HRTF', xalign=0)
         hs.get_style_context().add_class('hero-sub')
+        hs.set_valign(Gtk.Align.CENTER)
         hero.pack_start(ht, False, False, 0)
         hero.pack_start(hs, False, False, 0)
         outer.pack_start(hero, False, False, 0)
@@ -467,17 +471,19 @@ class App(Gtk.Window):
         self.ir.connect('file-set', lambda *_: self.load_ir_peaks())
         row.pack_start(self.ir, True, True, 0)
 
-        wave_frame = Gtk.Frame(label='IR waveform')
-        outer.pack_start(wave_frame, False, False, 0)
+        graphs = Gtk.Box(spacing=6)
+        outer.pack_start(graphs, False, False, 0)
+        wave_frame = Gtk.Frame(label='IR')
+        graphs.pack_start(wave_frame, True, True, 0)
         self.wave = Gtk.DrawingArea()
-        self.wave.set_size_request(-1, 76)
+        self.wave.set_size_request(320, 48)
         self.wave.connect('draw', self.draw_ir)
         wave_frame.add(self.wave)
 
-        viz_frame = Gtk.Frame(label='live / predict')
-        outer.pack_start(viz_frame, False, False, 0)
+        viz_frame = Gtk.Frame(label='peaks / predict')
+        graphs.pack_start(viz_frame, True, True, 0)
         self.live = Gtk.DrawingArea()
-        self.live.set_size_request(-1, 86)
+        self.live.set_size_request(400, 48)
         self.live.connect('draw', self.draw_live)
         viz_frame.add(self.live)
 
@@ -525,7 +531,7 @@ class App(Gtk.Window):
         self.fx_hint.set_no_show_all(True)
         page.pack_start(self.fx_hint, False, False, 0)
 
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, margin=2)
         nb.append_page(page, Gtk.Label(label=T['effects']))
         row = Gtk.Box(spacing=8)
         page.pack_start(row, False, False, 0)
@@ -538,23 +544,36 @@ class App(Gtk.Window):
         self.voice_preset.set_active_id('none')
         self.voice_preset.set_tooltip_text(T['tips']['voice_preset'])
         row.pack_start(self.voice_preset, True, True, 0)
-        self.fx_box = Gtk.Grid(column_spacing=8, row_spacing=4)
-        page.pack_start(self.fx_box, False, False, 0)
-        self.lowcut = self._scale(self.fx_box, T['lowcut'], 0, 500, 0, 10)
-        self.highcut = self._scale(self.fx_box, T['highcut'], 0, 20000, 0, 100)
-        self.width = self._scale(self.fx_box, T['width'], 0.0, 2.0, 1.0, 0.01)
-        self.delay = self._scale(self.fx_box, T['delay'], 0, 300, 0, 1)
-        self.feedback = self._scale(self.fx_box, T['feedback'], 0.0, 0.9, 0.0, 0.01)
-        self.drive = self._scale(self.fx_box, T['drive'], 0.0, 1.0, 0.0, 0.01)
-        self.ring = self._scale(self.fx_box, T['ring'], 0.0, 60.0, 0.0, 1.0)
-        self.tremolo = self._scale(self.fx_box, T['tremolo'], 0.0, 12.0, 0.0, 0.1)
-        row = Gtk.Box(spacing=12)
-        page.pack_start(row, False, False, 0)
         self.limiter = Gtk.CheckButton(label=T['limiter'])
         self.limiter.set_active(True)
         row.pack_start(self.limiter, False, False, 0)
         self.pingpong = Gtk.CheckButton(label=T['pingpong'])
         row.pack_start(self.pingpong, False, False, 0)
+        self.fx_box = Gtk.Grid(column_spacing=6, row_spacing=2)
+        self.fx_box.set_column_homogeneous(True)
+        page.pack_start(self.fx_box, False, False, 0)
+
+        def fx_scale(label, lo, hi, val, step, row, col):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            lab = Gtk.Label(label=label, xalign=0)
+            lab.set_ellipsize(3)
+            box.pack_start(lab, False, False, 0)
+            s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+            s.set_value(val)
+            s.set_size_request(150, -1)
+            s.set_draw_value(True)
+            box.pack_start(s, False, False, 0)
+            self.fx_box.attach(box, col, row, 1, 1)
+            return s
+
+        self.lowcut = fx_scale(T['lowcut'], 0, 500, 0, 10, 0, 0)
+        self.highcut = fx_scale(T['highcut'], 0, 20000, 0, 100, 0, 1)
+        self.width = fx_scale(T['width'], 0.0, 2.0, 1.0, 0.01, 0, 2)
+        self.delay = fx_scale(T['delay'], 0, 300, 0, 1, 0, 3)
+        self.feedback = fx_scale(T['feedback'], 0.0, 0.9, 0.0, 0.01, 1, 0)
+        self.drive = fx_scale(T['drive'], 0.0, 1.0, 0.0, 0.01, 1, 1)
+        self.ring = fx_scale(T['ring'], 0.0, 60.0, 0.0, 1.0, 1, 2)
+        self.tremolo = fx_scale(T['tremolo'], 0.0, 12.0, 0.0, 0.1, 1, 3)
         self.voice_preset.connect('changed', self.on_voice_preset)
 
         # scene / streamer ambience
@@ -603,7 +622,7 @@ class App(Gtk.Window):
         page.pack_start(hint, False, False, 0)
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        sw.set_size_request(-1, 160)
+        sw.set_size_request(-1, 90)
         self.outputs_view = Gtk.TextView()
         self.outputs_view.set_monospace(True)
         self.outputs_view.set_editable(True)
@@ -649,24 +668,27 @@ class App(Gtk.Window):
         # meters
         frame = Gtk.Frame(label='in / out')
         outer.pack_start(frame, False, False, 0)
-        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=6)
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=2)
         frame.add(vbox)
         self.meter_in = Gtk.LevelBar.new_for_interval(0.0, 1.0)
         self.meter_out = Gtk.LevelBar.new_for_interval(0.0, 1.0)
         for m in (self.meter_in, self.meter_out):
-            m.set_size_request(-1, 18)
+            m.set_size_request(-1, 12)
         vbox.pack_start(self.meter_in, False, False, 0)
         vbox.pack_start(self.meter_out, False, False, 0)
 
-        # log
+        # log (collapsed by default to keep the window compact)
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        sw.set_size_request(-1, 130)
-        outer.pack_start(sw, True, True, 0)
+        sw.set_size_request(-1, 80)
         self.logbuf = Gtk.TextBuffer()
         tv = Gtk.TextView(buffer=self.logbuf)
         tv.set_editable(False); tv.set_monospace(True)
         sw.add(tv)
+        log_expander = Gtk.Expander(label=T['log'])
+        log_expander.set_expanded(False)
+        log_expander.add(sw)
+        outer.pack_start(log_expander, False, False, 0)
 
         self.refresh_devices()
         self.populate_presets()
@@ -680,6 +702,7 @@ class App(Gtk.Window):
         self.connect('destroy', self.on_close)
         GLib.timeout_add(100, self.poll_queue)
         GLib.idle_add(self.ensure_sink)
+        GLib.timeout_add(2500, self.auto_sink_tick)
 
     def apply_tooltips(self):
         t = T['tips']
@@ -803,6 +826,8 @@ class App(Gtk.Window):
         return False
 
     def schedule_restart(self, *_):
+        if hasattr(self, 'live'):
+            self.live.queue_draw()
         if not self.running or self._restarting:
             return
         if self._restart_id is not None:
@@ -992,7 +1017,7 @@ class App(Gtk.Window):
         cr.set_source_rgba(0.12, 0.14, 0.22, 0.9)
         cr.set_line_width(1)
         cr.move_to(0, h / 2); cr.line_to(w, h / 2); cr.stroke()
-        split = int(w * 0.72)
+        split = int(w * 0.68)
         cr.set_source_rgba(0.35, 0.38, 0.52, 0.6)
         cr.move_to(split, 0); cr.line_to(split, h); cr.stroke()
         hist = self.viz_hist
@@ -1000,7 +1025,7 @@ class App(Gtk.Window):
             return
         n = len(hist)
         step = split / max(1, n)
-        # current input/output envelope (mirrored, like an audio editor)
+        # current input/output peak history (mirrored, like an audio editor)
         cr.set_line_width(1.2)
         for i, (vin, vout) in enumerate(hist):
             x = i * step
@@ -1011,23 +1036,39 @@ class App(Gtk.Window):
             cr.set_source_rgba(0.12, 0.78, 0.85, 0.55)
             cr.move_to(x, h / 2 - b); cr.line_to(x, h / 2 + b)
         cr.stroke()
-        # faint prediction: reverb tail from the current level + IR envelope
-        last_in, last_out = hist[-1]
+        # Prediction: current recent peak + selected IR tail, scaled by the
+        # current mix/gain settings.  This makes the faint curve react to the
+        # controls instead of following only the last processed sample.
+        recent = hist[-64:]
+        base = max((max(v[0], v[1]) for v in recent), default=0.0)
+        try:
+            mix = self.mix.get_value()
+            gain = self.gain.get_value()
+        except Exception:
+            mix, gain = 0.35, 0.8
+        pred_peak = min(1.2, base * (0.6 + 0.8 * mix) * max(0.2, gain))
         peaks = self.ir_peaks or [1.0]
-        cr.set_source_rgba(0.78, 0.62, 1.0, 0.28)
+        cr.set_source_rgba(0.78, 0.62, 1.0, 0.30)
         cr.set_line_width(1.4)
         for i in range(96):
             x = split + (w - split - 1) * i / 95.0
             k = int(i / 95.0 * (len(peaks) - 1))
             tail = peaks[k]
-            a = last_out * (0.25 + 0.75 * tail) * (h / 2 - 3)
+            a = pred_peak * (0.15 + 0.85 * tail) * (h / 2 - 3)
             cr.move_to(x, h / 2 - a); cr.line_to(x, h / 2 + a)
+        cr.stroke()
+        # predicted peak guide
+        cr.set_source_rgba(0.9, 0.75, 1.0, 0.55)
+        cr.set_line_width(1)
+        cr.move_to(split, h / 2 - pred_peak * (h / 2 - 3))
+        cr.line_to(w, h / 2 - pred_peak * (h / 2 - 3))
         cr.stroke()
         cr.set_font_size(9)
         cr.set_source_rgba(0.12, 0.78, 0.85, 0.8)
-        cr.move_to(4, 11); cr.show_text('сейчас' if LANG == 'ru' else 'now')
-        cr.set_source_rgba(0.78, 0.62, 1.0, 0.7)
-        cr.move_to(split + 4, 11); cr.show_text('прогноз' if LANG == 'ru' else 'predict')
+        cr.move_to(4, 11); cr.show_text('вход/выход' if LANG == 'ru' else 'in/out')
+        cr.set_source_rgba(0.78, 0.62, 1.0, 0.8)
+        cr.move_to(split + 4, 11)
+        cr.show_text((f'прогноз {pred_peak:.2f}' if LANG == 'ru' else f'predict {pred_peak:.2f}'))
 
     # ---------- multi-output ----------
     def load_outputs(self):
@@ -1186,6 +1227,26 @@ class App(Gtk.Window):
             pass
         return ''
 
+    def find_speaker_sink(self):
+        """Find a real output if the default sink is our own loopback."""
+        try:
+            out = subprocess.run(['wpctl', 'status'], capture_output=True, text=True,
+                                 timeout=3).stdout
+        except Exception:
+            return ''
+        in_sinks = False
+        for line in out.splitlines():
+            if line.strip().startswith('Sinks:'):
+                in_sinks = True
+                continue
+            if in_sinks and line.strip().startswith('Sources:'):
+                break
+            if in_sinks and ('alsa_output' in line or 'bluez' in line):
+                name = line.strip().split()[-1]
+                if name and name != 'gpu_reverb':
+                    return name
+        return ''
+
     def sink_running(self):
         try:
             return subprocess.run(['bash', SINK_SH, 'status'], capture_output=True).returncode == 0
@@ -1208,10 +1269,21 @@ class App(Gtk.Window):
 
     def toggle_sink(self):
         if self.sink_running():
+            self._sink_manual_off = True
             self.stop_ambience()
             self.stop_sink()
         else:
+            self._sink_manual_off = False
             self.start_sink()
+
+    def auto_sink_tick(self):
+        # Keep the virtual sink available while the GUI is open.  The user can
+        # still switch it off explicitly; that choice is respected until the
+        # next Start / app launch.
+        if self.mode.get_active_id() == 'pipewire' and not self._sink_manual_off:
+            if not self.sink_running():
+                self.start_sink()
+        return True
 
     def ir_path(self):
         return self.ir.get_filename()
@@ -1243,13 +1315,18 @@ class App(Gtk.Window):
             self.say(T['err_ir'])
             return
         if self.mode.get_active_id() == 'pipewire':
+            self._sink_manual_off = False
             sink = self.default_sink_name()
             if not sink:
                 self.say(T['err_no_sink'])
                 return
             if sink == 'gpu_reverb':
-                self.say(T['err_fb'])
-                return
+                alt = self.find_speaker_sink()
+                if not alt:
+                    self.say(T['err_fb'])
+                    return
+                self.say(T['log_fb_fallback'].format(alt))
+                sink = alt
             if not self.sink_running():
                 self.start_sink()
                 if not self.sink_running():
