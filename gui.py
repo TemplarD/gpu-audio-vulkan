@@ -705,7 +705,10 @@ class App(Gtk.Window):
         row.pack_start(self.stop_btn, False, False, 0)
         self.sink_btn = Gtk.Button(label=T['sink_off'])
         self.sink_btn.connect('clicked', lambda *_: self.toggle_sink())
-        row.pack_start(self.sink_btn, False, False, 0)
+        # Sink is automatic; keep the widget for status/tests but hide it to
+        # avoid accidentally turning the capture off next to Start.
+        self.sink_btn.set_no_show_all(True)
+        self.sink_btn.set_visible(False)
         self.status = Gtk.Label(label=T['stopped'])
         row.pack_start(self.status, False, False, 10)
         self.spinner = Gtk.Spinner()
