@@ -1649,15 +1649,32 @@ class App(Gtk.Window):
 
 
 def main():
+    lock = None
     try:
         os.makedirs(CACHE, exist_ok=True)
-        lock = open(LOCK_FILE, 'w')
+        lock = open(LOCK_FILE, 'a+')
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print('GPU Reverb GUI уже запущен', file=sys.stderr)
-        return
+        # A previous process can be alive without a visible window (old builds
+        # did not quit on destroy).  Replace it instead of silently exiting.
+        trace('lock busy: replacing old GUI')
+        kill_old_guis()
+        time.sleep(0.5)
+        try:
+            if lock is not None:
+                lock.close()
+            lock = open(LOCK_FILE, 'a+')
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception:
+            print('GPU Reverb GUI уже запущен', file=sys.stderr)
+            return
     except Exception:
         lock = None
+    if lock is not None:
+        try:
+            lock.seek(0); lock.truncate(); lock.write(str(os.getpid())); lock.flush()
+        except Exception:
+            pass
     app = App()
     app.show_all()
     atexit.register(app.on_close)
