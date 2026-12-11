@@ -31,6 +31,7 @@ test: all
 	python3 test_scene.py
 	python3 test_events.py
 	python3 test_scene3d.py
+	python3 test_scene_schema.py
 	python3 test_ambisonic.py
 	python3 test_viz.py
 	python3 test_live3d.py
