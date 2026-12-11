@@ -247,6 +247,10 @@ require float32 WAV output.
 | `test_scene.py` — 3 sources | pan balances **+0.72 / −0.72 / 0.00** |
 | `test_events.py` — 3 timed events | peaks at **0.25 / 0.75 / 1.25 s** |
 | `test_scene3d.py` — az/el geometry, HRTF weights, 3D convolution | OK |
+| `test_scene_schema.py` — scene JSON v2 validator | OK |
+| `test_ambisonic.py` — FOA encode/decode/rotate/quad | OK |
+| `test_viz.py` — 32-bin peak stream | 113 frames, finite |
+| `test_live3d.py` — UDP right/left pan | OK |
 | `test_extremes.py` — 0/max effects, mono/stereo, guard | OK, no failures |
 
 ## Benchmarks
