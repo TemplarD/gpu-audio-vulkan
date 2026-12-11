@@ -1078,7 +1078,7 @@ class App(Gtk.Window):
             gain = self.gain.get_value()
         except Exception:
             mix, gain = 0.35, 0.8
-        pred_peak = min(1.2, base * (0.6 + 0.8 * mix) * max(0.2, gain))
+        pred_peak = min(1.2, base * (1.0 + 1.4 * mix) * max(0.35, gain))
         peaks = self.ir_peaks or [1.0]
         cr.set_source_rgba(0.78, 0.62, 1.0, 0.30)
         cr.set_line_width(1.4)
