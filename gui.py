@@ -104,6 +104,7 @@ STR = {
         title='GPU Reverb', mode='Режим:', mode_pw='PipeWire (виртуальный sink)',
         mode_alsa='ALSA (микрофон → колонки)', lang='Язык:', ir='Импульс (IR):',
         ir_preset='Примеры IR:', ir_folder='Папка IR', custom='— свой файл —',
+        alsa_hint='ALSA-режим: виртуальный sink не используется (микрофон → колонки). Для sink выбери PipeWire.',
         devices='ALSA-устройства', capture='Захват:', output='Вывод:',
         reverb='Реверб', effects='Эффекты', scene='Сцена', scene_play='▶ Фон',
         voice_preset='Пресет голоса:',
@@ -175,6 +176,7 @@ STR = {
         title='GPU Reverb', mode='Mode:', mode_pw='PipeWire (virtual sink)',
         mode_alsa='ALSA (mic → speakers)', lang='Language:', ir='Impulse (IR):',
         ir_preset='IR examples:', ir_folder='IR folder', custom='— custom file —',
+        alsa_hint='ALSA mode: no virtual sink (microphone → speakers). Choose PipeWire to use the sink.',
         devices='ALSA devices', capture='Capture:', output='Output:',
         reverb='Reverb', effects='Effects', scene='Scene', scene_play='▶ Bed',
         voice_preset='Voice preset:',
@@ -496,6 +498,11 @@ class App(Gtk.Window):
         self.langbox.set_active_id(LANG)
         self.langbox.connect('changed', self.on_lang_changed)
         row.pack_start(self.langbox, False, False, 0)
+
+        self.mode_hint = Gtk.Label(label=T['alsa_hint'], xalign=0)
+        self.mode_hint.set_line_wrap(True)
+        self.mode_hint.set_no_show_all(True)
+        outer.pack_start(self.mode_hint, False, False, 0)
 
         # IR
         row = Gtk.Box(spacing=8)
@@ -881,6 +888,7 @@ class App(Gtk.Window):
 
     def on_mode_changed(self, combo):
         alsa = combo.get_active_id() == 'alsa'
+        self.mode_hint.set_visible(alsa)
         self.dev_box.set_visible(alsa)
         self.dev_box.set_sensitive(alsa)
         self.sink_btn.set_sensitive(not alsa)
@@ -1545,7 +1553,9 @@ class App(Gtk.Window):
                     self.finished(item[1])
         except queue.Empty:
             pass
-        if self.running and not self._restarting:
+        # The sink/capture watchdog is meaningful only in PipeWire mode.
+        # ALSA mode uses microphone/line capture (fft_live) and has no sink.
+        if self.running and not self._restarting and self.mode.get_active_id() == 'pipewire':
             self._sink_ticks += 1
             if self._sink_ticks % 10 == 0:
                 if not self.sink_running():
