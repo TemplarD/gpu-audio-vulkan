@@ -719,6 +719,10 @@ class RoomEditor(Gtk.Window):
             self.updating = False
         self._sync_selection()
         self.update_availability()
+        try:
+            self.refresh_pw_nodes()
+        except Exception:
+            pass
         self.canvas.queue_draw()
         self.status(f'Загружено: {path} · {len(self.room.get("sources", []))} источников, '
                     f'{len(self.room.get("listeners", []))} слушателей')
@@ -808,6 +812,14 @@ class RoomEditor(Gtk.Window):
         if med['preset'] == 'custom':
             med.update({'molar_mass_g': self.molar_spin.get_value(),
                         'gamma': self.gamma_spin.get_value(), 'temp_c': self.temp_spin.get_value()})
+            calc = R.normalize_medium(med)
+            self.updating = True
+            try:
+                self.speed_spin.set_value(float(calc['speed']))
+                self.density_spin.set_value(float(calc['density']))
+            finally:
+                self.updating = False
+            med['speed'] = float(calc['speed']); med['density'] = float(calc['density'])
         # keep user speed override only when present; normalize will use it
         self.room['medium'] = med
         self.preview_scale.set_range(0, max(0.2, r['duration']))
