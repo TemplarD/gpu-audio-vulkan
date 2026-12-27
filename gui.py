@@ -105,6 +105,8 @@ STR = {
         mode_alsa='ALSA (микрофон → колонки)', lang='Язык:', ir='Импульс (IR):',
         ir_preset='Примеры IR:', ir_folder='Папка IR', custom='— свой файл —',
         alsa_hint='ALSA-режим: виртуальный sink не используется (микрофон → колонки). Для sink выбери PipeWire.',
+        pw_hint='PipeWire: приложения должны играть в выход «GPU Reverb», либо включи «Микрофон → GPU Reverb». Без входа эффекты и прогноз пустые.',
+        mic_sink='Микрофон → GPU Reverb', mic_hint='Захватить микрофон и подать его в виртуальный sink: эффекты и прогноз будут работать и без фонового звука.',
         devices='ALSA-устройства', capture='Захват:', output='Вывод:',
         reverb='Реверб', effects='Эффекты', scene='Сцена', scene_play='▶ Фон',
         voice_preset='Пресет голоса:',
@@ -137,6 +139,8 @@ STR = {
         err_no_sink='ОШИБКА: не удалось определить реальное устройство вывода. '
                     'Проверьте PipeWire/WirePlumber и выберите колонки по умолчанию.',
         log_pw='PipeWire: apps → GPU Reverb → fft_stream → колонки',
+        log_mic='Микрофон → GPU Reverb: {}',
+        err_mic='Микрофон не найден (нет default source).',
         log_alsa='ALSA: {} → {}', engine_done='движок завершился',
         help_title='Справка — GPU Reverb', restart='Язык изменён. Приложение перезапустится.',
         fx_hint='Эффекты доступны в режиме PipeWire.',
@@ -177,6 +181,8 @@ STR = {
         mode_alsa='ALSA (mic → speakers)', lang='Language:', ir='Impulse (IR):',
         ir_preset='IR examples:', ir_folder='IR folder', custom='— custom file —',
         alsa_hint='ALSA mode: no virtual sink (microphone → speakers). Choose PipeWire to use the sink.',
+        pw_hint='PipeWire: apps must play into the “GPU Reverb” output, or enable “Microphone → GPU Reverb”. Without input effects and prediction are empty.',
+        mic_sink='Microphone → GPU Reverb', mic_hint='Capture the microphone into the virtual sink so effects and prediction work without background audio.',
         devices='ALSA devices', capture='Capture:', output='Output:',
         reverb='Reverb', effects='Effects', scene='Scene', scene_play='▶ Bed',
         voice_preset='Voice preset:',
@@ -209,6 +215,8 @@ STR = {
         err_no_sink='ERROR: cannot determine the real output device. Check '
                     'PipeWire/WirePlumber and set the speakers as default.',
         log_pw='PipeWire: apps → GPU Reverb → fft_stream → speakers',
+        log_mic='Microphone → GPU Reverb: {}',
+        err_mic='No microphone found (no default source).',
         log_alsa='ALSA: {} → {}', engine_done='engine exited',
         help_title='Help — GPU Reverb', restart='Language changed. Restarting.',
         fx_hint='Effects are available in PipeWire mode.',
@@ -451,6 +459,7 @@ class App(Gtk.Window):
         self.set_border_width(4)
         self.procs = []
         self.amb = None
+        self.mic_proc = None
         self.ir_peaks = []
         self.viz_hist = []
         self.viz_has_peaks = False
@@ -501,7 +510,7 @@ class App(Gtk.Window):
 
         self.mode_hint = Gtk.Label(label=T['alsa_hint'], xalign=0)
         self.mode_hint.set_line_wrap(True)
-        self.mode_hint.set_no_show_all(True)
+        self.mode_hint.set_visible(False)
         outer.pack_start(self.mode_hint, False, False, 0)
 
         # IR
@@ -646,6 +655,10 @@ class App(Gtk.Window):
         self.generative.set_active(True)
         self.generative.set_tooltip_text(T['tips']['scene_live'])
         page.pack_start(self.generative, False, False, 0)
+        self.mic_sink = Gtk.CheckButton(label=T['mic_sink'])
+        self.mic_sink.set_tooltip_text(T['mic_hint'])
+        self.mic_sink.connect('toggled', self.on_mic_toggle)
+        page.pack_start(self.mic_sink, False, False, 0)
         row = Gtk.Box(spacing=8)
         page.pack_start(row, False, False, 0)
         self.live3d = Gtk.CheckButton(label=T['live3d'])
@@ -836,6 +849,8 @@ class App(Gtk.Window):
             self.pos_port.set_value(pos)
         self.limiter.set_active(cfg.get('LIMITER', '1') != '0')
         self.pingpong.set_active(cfg.get('PINGPONG', '0') == '1')
+        if hasattr(self, 'mic_sink'):
+            self.mic_sink.set_active(cfg.get('MIC_SINK', '0') == '1')
         mode = cfg.get('MODE', 'pipewire')
         if mode in ('pipewire', 'alsa'):
             self.mode.set_active_id(mode)
@@ -888,7 +903,10 @@ class App(Gtk.Window):
 
     def on_mode_changed(self, combo):
         alsa = combo.get_active_id() == 'alsa'
-        self.mode_hint.set_visible(alsa)
+        self.mode_hint.set_text(T['alsa_hint'] if alsa else T['pw_hint'])
+        self.mode_hint.set_visible(True)
+        if alsa:
+            self.stop_mic_sink()
         self.dev_box.set_visible(alsa)
         self.dev_box.set_sensitive(alsa)
         self.sink_btn.set_sensitive(not alsa)
@@ -940,6 +958,7 @@ class App(Gtk.Window):
             'RING': f'{self.ring.get_value():.1f}',
             'TREMOLO': f'{self.tremolo.get_value():.2f}',
             'POS_PORT': str(int(self.pos_port.get_value()) if self.live3d.get_active() else 0),
+            'MIC_SINK': '1' if self.mic_sink.get_active() else '0',
             'LIMITER': '1' if self.limiter.get_active() else '0',
             'PINGPONG': '1' if self.pingpong.get_active() else '0',
         }
@@ -1285,6 +1304,105 @@ class App(Gtk.Window):
             self.scene_status.set_label(T['scene_stopped'])
         self.save_pids()
 
+    def find_input_source(self):
+        """Find a real capture device (never the sink monitor)."""
+        try:
+            out = subprocess.run(['wpctl', 'status'], capture_output=True, text=True,
+                                 timeout=3).stdout
+        except Exception:
+            return ''
+        in_sources = False
+        for line in out.splitlines():
+            if 'Sources:' in line:
+                in_sources = True
+                continue
+            if in_sources and 'Source endpoints' in line:
+                break
+            if not in_sources:
+                continue
+            import re
+            m = re.search(r'(\d+)\.', line)
+            if not m:
+                continue
+            try:
+                info = subprocess.run(['wpctl', 'inspect', m.group(1)],
+                                      capture_output=True, text=True, timeout=2).stdout
+            except Exception:
+                continue
+            for l in info.splitlines():
+                if 'node.name' in l:
+                    name = l.split('=', 1)[1].strip().strip('"')
+                    if name and 'monitor' not in name and (
+                            name.startswith('alsa_input') or name.startswith('bluez') or
+                            name.startswith('usbstream')):
+                        return name
+        return ''
+
+    def default_source_name(self):
+        name = self.find_input_source()
+        if name:
+            return name
+        try:
+            out = subprocess.run(['wpctl', 'inspect', '@DEFAULT_AUDIO_SOURCE@'],
+                                 capture_output=True, text=True, timeout=3).stdout
+            for line in out.splitlines():
+                if 'node.name' in line:
+                    n = line.split('=', 1)[1].strip().strip('"')
+                    if 'monitor' not in n and n != self.default_sink_name():
+                        return n
+        except Exception:
+            pass
+        return ''
+
+    def start_mic_sink(self):
+        if self.mode.get_active_id() != 'pipewire':
+            return
+        if self.mic_proc is not None and self.mic_proc.poll() is None:
+            return
+        if not self.sink_running():
+            self.start_sink()
+        src = self.default_source_name()
+        if not src:
+            self.say(T['err_mic'])
+            return
+        cmd = (f'pw-record --target {shlex.quote(src)} --channels 1 --rate 48000 --format f32 - '
+               f'| pw-play --target gpu_reverb --channels 1 --rate 48000 --format f32 -')
+        try:
+            self.mic_proc = subprocess.Popen(['bash', '-c', cmd],
+                                             start_new_session=True,
+                                             preexec_fn=_child_setup,
+                                             stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+            trace(f'mic->sink started src={src} pid={self.mic_proc.pid}')
+            self.say(T['log_mic'].format(src))
+            self.save_pids()
+        except Exception as e:
+            self.say(f'mic: {e}')
+
+    def stop_mic_sink(self):
+        mic = getattr(self, 'mic_proc', None)
+        if mic is not None:
+            try:
+                os.killpg(os.getpgid(mic.pid), signal.SIGTERM)
+            except Exception:
+                pass
+            try:
+                mic.wait(timeout=1)
+            except Exception:
+                pass
+            self.mic_proc = None
+            self.save_pids()
+
+    def on_mic_toggle(self, btn):
+        if btn.get_active():
+            if self.mode.get_active_id() == 'pipewire':
+                if self.running:
+                    self.start_mic_sink()
+        else:
+            self.stop_mic_sink()
+        if hasattr(self, 'mix'):
+            self.save_ui_config()
+
     def show_help(self):
         dlg = Gtk.Dialog(title=T['help_title'], transient_for=self)
         dlg.add_button(T['close'], Gtk.ResponseType.CLOSE)
@@ -1323,16 +1441,29 @@ class App(Gtk.Window):
         except Exception:
             return ''
         in_sinks = False
+        import re
         for line in out.splitlines():
-            if line.strip().startswith('Sinks:'):
+            if 'Sinks:' in line:
                 in_sinks = True
                 continue
-            if in_sinks and line.strip().startswith('Sources:'):
+            if in_sinks and 'Sources:' in line:
                 break
-            if in_sinks and ('alsa_output' in line or 'bluez' in line):
-                name = line.strip().split()[-1]
-                if name and name != 'gpu_reverb':
-                    return name
+            if not in_sinks:
+                continue
+            m = re.search(r'(\d+)\.', line)
+            if not m:
+                continue
+            try:
+                info = subprocess.run(['wpctl', 'inspect', m.group(1)],
+                                      capture_output=True, text=True, timeout=2).stdout
+            except Exception:
+                continue
+            for l in info.splitlines():
+                if 'node.name' in l:
+                    name = l.split('=', 1)[1].strip().strip('"')
+                    if name and name != 'gpu_reverb' and (
+                            name.startswith('alsa_output') or name.startswith('bluez')):
+                        return name
         return ''
 
     def sink_running(self):
@@ -1400,6 +1531,11 @@ class App(Gtk.Window):
         trace(f'start called running={self.running} mode={self.mode.get_active_id()}')
         if self.running:
             return
+        mode = self.mode.get_active_id()
+        if getattr(self, '_viz_mode', None) != mode:
+            self.viz_hist = []
+            self.viz_has_peaks = False
+            self._viz_mode = mode
         self.save_ui_config()
         ir = self.ir_path()
         if not ir or not os.path.exists(ir):
@@ -1424,7 +1560,10 @@ class App(Gtk.Window):
                     self.say(T['err_sink'])
                     return
             self.run_pipewire(ir, sink)
+            if self.mic_sink.get_active():
+                self.start_mic_sink()
         else:
+            self.stop_mic_sink()
             if read_config_all().get('ALSA_WARNED') == '1':
                 self.run_alsa(ir)
                 return
@@ -1446,6 +1585,7 @@ class App(Gtk.Window):
 
     def run_pipewire(self, ir, sink):
         try:
+            trace('pipewire fx ' + ' '.join(self.fx_args()))
             rec = subprocess.Popen(
                 ['pw-record', '--target', 'gpu_reverb',
                  '--properties', 'stream.capture.sink=true',
@@ -1489,7 +1629,8 @@ class App(Gtk.Window):
                 '--capture', self.cap.get_active_text() or 'default',
                 '--playback', self.play.get_active_text() or 'default',
                 '--mix', f'{self.mix.get_value():.3f}', '--gain', f'{self.gain.get_value():.3f}',
-                '--guard']
+                '--viz'] + self.fx_args() + ['--guard']
+        trace('alsa fx ' + ' '.join(self.fx_args()))
         try:
             p = subprocess.Popen(args, stderr=subprocess.PIPE, start_new_session=True,
                                  preexec_fn=_child_setup)
@@ -1606,6 +1747,9 @@ class App(Gtk.Window):
             amb = getattr(self, 'amb', None)
             if amb is not None and amb.poll() is None:
                 pids.append(amb.pid)
+            mic = getattr(self, 'mic_proc', None)
+            if mic is not None and mic.poll() is None:
+                pids.append(mic.pid)
             open(PID_FILE, 'w').write(' '.join(str(p) for p in pids) + '\n')
         except Exception:
             pass
@@ -1613,6 +1757,7 @@ class App(Gtk.Window):
     def cleanup(self, keep_ambience=False):
         trace(f'cleanup keep_ambience={keep_ambience} running={self.running} procs={len(self.procs)}')
         if not keep_ambience:
+            self.stop_mic_sink()
             self.stop_ambience()
         for p in self.procs:
             try:

@@ -251,6 +251,7 @@ require float32 WAV output.
 | `test_ambisonic.py` — FOA encode/decode/rotate/quad | OK |
 | `test_viz.py` — 32-bin peak stream | 113 frames, finite |
 | `test_live3d.py` — UDP right/left pan | OK |
+| `test_live_effects.py` — `fft_live` ALSA effects + VIZ | OK |
 | `test_extremes.py` — 0/max effects, mono/stereo, guard | OK, no failures |
 
 ## Benchmarks

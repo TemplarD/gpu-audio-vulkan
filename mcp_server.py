@@ -27,14 +27,14 @@ CONFIG_KEYS = {
     'LATENCY': 'str', 'LOWCUT': 'float', 'HIGHCUT': 'float', 'WIDTH': 'float',
     'DELAY': 'float', 'FEEDBACK': 'float', 'LIMITER': 'int', 'PINGPONG': 'int',
     'DRIVE': 'float', 'RING': 'float', 'TREMOLO': 'float',
-    'POS_PORT': 'int',
+    'POS_PORT': 'int', 'MIC_SINK': 'int',
     'MODE': 'str', 'LANG': 'str',
 }
 DEFAULTS = {
     'CHANNELS': '2', 'MIX': '0.35', 'GAIN': '0.8', 'LATENCY': '20ms',
     'LOWCUT': '80', 'HIGHCUT': '0', 'WIDTH': '1.0', 'DELAY': '0',
     'FEEDBACK': '0', 'LIMITER': '1', 'PINGPONG': '0', 'DRIVE': '0',
-    'RING': '0', 'TREMOLO': '0', 'POS_PORT': '0', 'MODE': 'pipewire',
+    'RING': '0', 'TREMOLO': '0', 'POS_PORT': '0', 'MIC_SINK': '0', 'MODE': 'pipewire',
     'LANG': 'ru',
 }
 AMB_PROC = None

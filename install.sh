@@ -60,6 +60,7 @@ DRIVE=0
 RING=0
 TREMOLO=0
 POS_PORT=0
+MIC_SINK=0
 LIMITER=1
 PINGPONG=0
 MODE=pipewire
@@ -73,7 +74,7 @@ fi
 
 # add keys introduced after the first install
 if [ -f "$CONF/config" ]; then
-    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 DRIVE=0 RING=0 TREMOLO=0 POS_PORT=0 LIMITER=1 PINGPONG=0 MODE=pipewire ALSA_WARNED=0 LANG=ru; do
+    for kv in LOWCUT=0 HIGHCUT=0 WIDTH=1.0 DELAY=0 FEEDBACK=0 DRIVE=0 RING=0 TREMOLO=0 POS_PORT=0 MIC_SINK=0 LIMITER=1 PINGPONG=0 MODE=pipewire ALSA_WARNED=0 LANG=ru; do
         key="${kv%%=*}"
         grep -q "^$key=" "$CONF/config" || echo "$kv" >> "$CONF/config"
     done

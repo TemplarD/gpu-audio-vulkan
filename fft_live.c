@@ -165,7 +165,9 @@ int main(int argc, char **argv) {
     const char *ir_path = NULL, *cap_dev = "default", *play_dev = "default";
     const char *in_raw = NULL, *out_raw = NULL;
     double tone = 0.0, mix = 1.0, gain = 1.0;
-    int guard = 0;
+    double lowcut = 0.0, highcut = 0.0, delay_ms = 0.0, feedback = 0.0;
+    double drive = 0.0, ring = 0.0, tremolo = 0.0;
+    int guard = 0, limit = 0, viz = 0;
     double seconds = 0.0;
 
     for (int i = 1; i < argc; i++) {
@@ -177,10 +179,24 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tone") && i + 1 < argc) tone = atof(argv[++i]);
         else if (!strcmp(argv[i], "--mix") && i + 1 < argc) mix = atof(argv[++i]);
         else if (!strcmp(argv[i], "--gain") && i + 1 < argc) gain = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--lowcut") && i + 1 < argc) lowcut = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--highcut") && i + 1 < argc) highcut = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--width") && i + 1 < argc) { ++i; /* mono: accepted for GUI */ }
+        else if (!strcmp(argv[i], "--delay") && i + 1 < argc) delay_ms = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--feedback") && i + 1 < argc) feedback = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--drive") && i + 1 < argc) drive = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--ring") && i + 1 < argc) ring = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--tremolo") && i + 1 < argc) tremolo = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--limit")) limit = 1;
+        else if (!strcmp(argv[i], "--viz")) viz = 1;
+        else if (!strcmp(argv[i], "--pingpong")) { /* mono: accepted */ }
+        else if (!strcmp(argv[i], "--pos-udp") && i + 1 < argc) { ++i; /* pipewire-only */ }
         else if (!strcmp(argv[i], "--guard")) guard = 1;
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atof(argv[++i]);
         else { fprintf(stderr, "unknown arg %s\n", argv[i]); return 1; }
     }
+    if (feedback > 0.95) feedback = 0.95;
+    if (feedback < 0.0) feedback = 0.0;
     if (!ir_path) { fprintf(stderr, "usage: %s --ir impulse.wav [--capture dev] [--playback dev] [--tone Hz] [--input raw] [--output raw] [--mix 0..1] [--gain] [--seconds N]\n", argv[0]); return 1; }
 
     Wav ir;
@@ -312,6 +328,14 @@ int main(int argc, char **argv) {
     double stat_in = 0, stat_out = 0;
     double guard_gain = 1.0;
     int hot_blocks = 0, guard_muted = 0;
+    const double PI = 3.14159265358979323846;
+    double a_lp = lowcut > 0.0 ? 1.0 - exp(-2.0 * PI * lowcut / rate) : 0.0;
+    double a_hp = highcut > 0.0 ? 1.0 - exp(-2.0 * PI * highcut / rate) : 0.0;
+    float hpL = 0.0f, lpL = 0.0f;
+    float ring_ph = 0.0f, trem_ph = 0.0f;
+    int dlen = (int)(delay_ms * rate / 1000.0);
+    float *dbuf = dlen > 0 ? calloc((size_t)dlen, sizeof(float)) : NULL;
+    int didx = 0;
 
     for (;;) {
         if (flush) {
@@ -380,14 +404,56 @@ int main(int argc, char **argv) {
         const float *y = (const float *)bY.ptr;
         float out[BLK];
         float block_peak = 0.0f;
+        float viz_in[32] = {0}, viz_out[32] = {0};
         for (int i = 0; i < BLK; i++) {
             float wet = y[2 * i] + tail[i];
             tail[i] = y[2 * (BLK + i)];
-            float v = (float)(gain * (mix * wet + (1.0 - mix) * dry[i]));
-            if (fabsf(v) > block_peak) block_peak = fabsf(v);
-            out[i] = v * (float)guard_gain;
+            float l = (float)(mix * wet + (1.0 - mix) * dry[i]);
+            if (lowcut > 0.0) {
+                hpL += (float)a_lp * (l - hpL);
+                l -= hpL;
+            }
+            if (highcut > 0.0) {
+                lpL += (float)a_hp * (l - lpL);
+                l = lpL;
+            }
+            if (dlen > 0) {
+                float dl = dbuf[didx];
+                float before = l;
+                l += dl;
+                dbuf[didx] = before + dl * (float)feedback;
+            }
+            if (drive > 0.0) {
+                l = tanhf(l * (float)(1.0 + 8.0 * drive)) / (float)(1.0 + 3.0 * drive);
+            }
+            if (ring > 0.0) {
+                l *= (float)cos(ring_ph);
+                ring_ph += (float)(2.0 * PI * ring / rate);
+                if (ring_ph > (float)(2.0 * PI)) ring_ph -= (float)(2.0 * PI);
+            }
+            if (tremolo > 0.0) {
+                l *= (float)(1.0 - 0.45 * (1.0 + sin(trem_ph)));
+                trem_ph += (float)(2.0 * PI * tremolo / rate);
+                if (trem_ph > (float)(2.0 * PI)) trem_ph -= (float)(2.0 * PI);
+            }
+            l *= (float)gain;
+            float ap = fabsf(l);
+            if (ap > block_peak) block_peak = ap;
+            if (limit) l = tanhf(l);
+            out[i] = l * (float)guard_gain;
+            int b = i * 32 / BLK;
+            if (fabsf(dry[i]) > viz_in[b]) viz_in[b] = fabsf(dry[i]);
+            if (fabsf(out[i]) > viz_out[b]) viz_out[b] = fabsf(out[i]);
             stat_in += dry[i] * dry[i];
             stat_out += out[i] * out[i];
+        }
+        if (dlen > 0) didx = (didx + 1) % dlen;
+        if (viz) {
+            fprintf(stderr, "VIZ");
+            for (int b = 0; b < 32; b++)
+                fprintf(stderr, " %.3f %.3f", viz_in[b], viz_out[b]);
+            fprintf(stderr, "\n");
+            fflush(stderr);
         }
         if (guard) {
             if (block_peak > 4.0f) hot_blocks++; else hot_blocks = 0;

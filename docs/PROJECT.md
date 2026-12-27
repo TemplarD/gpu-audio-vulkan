@@ -112,5 +112,6 @@
 - `docs/live-3d.md` — UDP live positions (equal-power/distance/occlusion).
 - `docs/ambisonics.md` — FOA encode/decode/rotate (задел HOA/scene v2).
 - `docs/scene-format.md` — JSON сцены v2 и валидатор.
+- `docs/modes.md` — PipeWire sink vs ALSA и маршрутизация входа.
 - `docs/windows.md` — план Windows-порта.
 - `docs/trueaudio.md` — TrueAudio vs XMOS vs Vulkan.
