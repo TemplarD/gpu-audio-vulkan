@@ -64,6 +64,16 @@ def test_trajectory_and_occlusion():
                                             {'t': 2, 'pos': [4, 0, 0]}]}
     p, _ = R.sample_trajectory(src, 1.0)
     assert abs(p[0] - 2.0) < 1e-6
+    smooth = {**src, 'trajectory_type': 'smooth'}
+    ps, _ = R.sample_trajectory(smooth, 1.0)
+    assert abs(ps[0] - 2.0) < 1e-6
+    step = {**src, 'trajectory_type': 'step'}
+    pst, _ = R.sample_trajectory(step, 1.5)
+    assert abs(pst[0] - 0.0) < 1e-6
+    orb = {'pos': [0, 0, 1], 'trajectory_type': 'orbit',
+           'orbit': {'center': [0, 0, 1], 'radius': 2, 'period': 4, 'phase': 0}}
+    po, _ = R.sample_trajectory(orb, 1.0)
+    assert abs(po[0]) < 1e-6 and abs(po[1] - 2.0) < 1e-6
     walls = [[0, -1, 0, 1, 0, 3]]
     assert R.blocked_3d([-1, 0, 1.5], [1, 0, 1.5], walls, 3)
     assert not R.blocked_3d([1, 0, 1.5], [2, 0, 1.5], walls, 3)

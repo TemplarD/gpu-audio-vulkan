@@ -91,6 +91,17 @@
 Траектория — ключи `{"t": сек, "pos": [x,y,z], "gain": 1.0}`; интерполяция
 линейная. Если траектории нет, используется `pos`.
 
+`trajectory_type`: `linear` (по умолчанию), `smooth` (Catmull-Rom),
+`step` (ступеньками), `orbit` — круг:
+
+```json
+"trajectory_type": "orbit",
+"orbit": {"center": [4, 3, 1.4], "radius": 2.0, "period": 4.0, "phase": 0.0}
+```
+
+`trajectory_loop` для орбиты означает повтор периода; при `false` после
+периода позиция замирает.
+
 ## Профили эффектов (`profiles`)
 
 `mix` (0..1), `lowcut`, `highcut`, `width`, `delay` (мс), `feedback`,

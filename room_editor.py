@@ -429,6 +429,9 @@ class RoomEditor(Gtk.Window):
         elif self.sel['type'] == 'source' and 0 <= self.sel['idx'] < len(room.get('sources', [])):
             src = room['sources'][self.sel['idx']]
             src['pos'] = [round(x, 2), round(y, 2), float(src.get('pos', [0, 0, 1.4])[2])]
+            if src.get('trajectory_type') == 'orbit' or src.get('orbit'):
+                orb = src.setdefault('orbit', {'radius': 2.0, 'period': 4.0, 'phase': 0.0})
+                orb['center'] = list(src['pos'])
             if src.get('trajectory'):
                 self._set_key_at(self.preview_t, src['pos'], quiet=True)
             self._load_source_fields()
@@ -489,9 +492,15 @@ class RoomEditor(Gtk.Window):
         d.run(); d.destroy()
 
     # ------------------------------------------------------------ tabs
+    def _add_tab(self, page, label):
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.add(page)
+        self.nb.append_page(sw, Gtk.Label(label=label))
+
     def _build_room_tab(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin=6)
-        self.nb.append_page(page, Gtk.Label(label='Комната'))
+        self._add_tab(page, 'Комната')
         self.name_entry = self.entry(); page.pack_start(self._row('Имя', self.name_entry), False, False, 0)
         size = self.room.get('room', {}).get('size', [8, 6, 3]) if self.room else [8, 6, 3]
         self.size_spins = []
@@ -548,6 +557,7 @@ class RoomEditor(Gtk.Window):
         row = Gtk.Box(spacing=4)
         for txt, cb in (('+ стена', self.add_wall), ('− стена', self.del_wall)):
             b = Gtk.Button(label=txt); b.connect('clicked', lambda *_, f=cb: f()); row.pack_start(b, False, False, 0)
+            if cb == self.del_wall: self.del_wall_btn = b
         page.pack_start(row, False, False, 0)
 
     def _row(self, text, widget):
@@ -559,12 +569,13 @@ class RoomEditor(Gtk.Window):
 
     def _build_listener_tab(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin=6)
-        self.nb.append_page(page, Gtk.Label(label='Слушатели'))
+        self._add_tab(page, 'Слушатели')
         self.listener_combo = Gtk.ComboBoxText(); self.listener_combo.connect('changed', self.on_listener_combo)
         page.pack_start(self.listener_combo, False, False, 0)
         row = Gtk.Box(spacing=4)
         for txt, cb in (('+ слушатель', self.add_listener), ('−', self.del_listener)):
             b = Gtk.Button(label=txt); b.connect('clicked', lambda *_, f=cb: f()); row.pack_start(b, False, False, 0)
+            if cb == self.del_listener: self.del_listener_btn = b
         page.pack_start(row, False, False, 0)
         self.l_pos = [self.spin(-100, 100, 0.1, 2) for _ in range(3)]
         page.pack_start(self._row('x / y / z', self._hbox(self.l_pos)), False, False, 0)
@@ -582,12 +593,13 @@ class RoomEditor(Gtk.Window):
 
     def _build_source_tab(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin=6)
-        self.nb.append_page(page, Gtk.Label(label='Источники'))
+        self._add_tab(page, 'Источники')
         self.source_combo = Gtk.ComboBoxText(); self.source_combo.connect('changed', self.on_source_combo)
         page.pack_start(self.source_combo, False, False, 0)
         row = Gtk.Box(spacing=4)
         for txt, cb in (('+ источник', self.add_source), ('−', self.del_source)):
             b = Gtk.Button(label=txt); b.connect('clicked', lambda *_, f=cb: f()); row.pack_start(b, False, False, 0)
+            if cb == self.del_source: self.del_source_btn = b
         page.pack_start(row, False, False, 0)
         self.s_id = self.entry(); page.pack_start(self._row('id', self.s_id), False, False, 0)
         self.s_kind = Gtk.ComboBoxText()
@@ -606,6 +618,19 @@ class RoomEditor(Gtk.Window):
         page.pack_start(prow, False, False, 0)
         self.s_pos = [self.spin(-100, 100, 0.1, 2) for _ in range(3)]
         page.pack_start(self._row('x / y / z', self._hbox(self.s_pos)), False, False, 0)
+        self.s_traj_type = Gtk.ComboBoxText()
+        for k, nm in (('linear', 'Линейная'), ('smooth', 'Плавная (Catmull-Rom)'),
+                      ('step', 'Ступеньками'), ('orbit', 'Орбита (круг)')):
+            self.s_traj_type.append(k, nm)
+        self.s_traj_type.set_active_id('linear')
+        self.s_traj_type.connect('changed', self.on_source_field)
+        page.pack_start(self._row('траектория', self.s_traj_type), False, False, 0)
+        self.s_orbit_radius = self.spin(0.1, 60, 0.1, 2, 2.0)
+        self.s_orbit_period = self.spin(0.2, 120, 0.1, 1, 4.0)
+        orrow = Gtk.Box(spacing=4)
+        orrow.pack_start(Gtk.Label(label='R'), False, False, 0); orrow.pack_start(self.s_orbit_radius, False, False, 0)
+        orrow.pack_start(Gtk.Label(label='T'), False, False, 0); orrow.pack_start(self.s_orbit_period, False, False, 0)
+        page.pack_start(orrow, False, False, 0)
         self.s_gain = self.spin(0, 3, 0.05, 2, 1.0)
         page.pack_start(self._row('gain', self.s_gain), False, False, 0)
         self.s_profile = Gtk.ComboBoxText(); self.s_profile.connect('changed', self.on_source_profile)
@@ -621,6 +646,7 @@ class RoomEditor(Gtk.Window):
         krow = Gtk.Box(spacing=4)
         for txt, cb in (('+ ключ в t', self.add_key), ('− ключ', self.del_key)):
             b = Gtk.Button(label=txt); b.connect('clicked', lambda *_, f=cb: f()); krow.pack_start(b, False, False, 0)
+            if cb == self.del_key: self.del_key_btn = b
         page.pack_start(krow, False, False, 0)
         self.traj_loop = Gtk.CheckButton(label='Цикл траектории')
         page.pack_start(self.traj_loop, False, False, 0)
@@ -629,7 +655,7 @@ class RoomEditor(Gtk.Window):
         page.pack_start(self.traj_snap, False, False, 0)
         for w in (self.s_id, self.s_input):
             w.connect('changed', self.on_source_field)
-        for w in (*self.s_pos, self.s_gain):
+        for w in (*self.s_pos, self.s_gain, self.s_orbit_radius, self.s_orbit_period):
             w.connect('value-changed', self.on_source_field)
         for w in self.key_fields:
             w.connect('value-changed', self.on_key_field)
@@ -638,12 +664,13 @@ class RoomEditor(Gtk.Window):
 
     def _build_profile_tab(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin=6)
-        self.nb.append_page(page, Gtk.Label(label='Профили'))
+        self._add_tab(page, 'Профили')
         self.prof_combo = Gtk.ComboBoxText(); self.prof_combo.connect('changed', self.on_profile_combo)
         page.pack_start(self.prof_combo, False, False, 0)
         row = Gtk.Box(spacing=4)
         for txt, cb in (('+ профиль', self.add_profile), ('−', self.del_profile)):
             b = Gtk.Button(label=txt); b.connect('clicked', lambda *_, f=cb: f()); row.pack_start(b, False, False, 0)
+            if cb == self.del_profile: self.del_profile_btn = b
         page.pack_start(row, False, False, 0)
         self.prof_ir = self.entry(); page.pack_start(self._row('IR профиля', self.prof_ir), False, False, 0)
         self.prof_fields = {}
@@ -662,7 +689,7 @@ class RoomEditor(Gtk.Window):
 
     def _build_scenario_tab(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
-        self.nb.append_page(page, Gtk.Label(label='Сценарии'))
+        self._add_tab(page, 'Сценарии')
         page.pack_start(Gtk.Label(label='Готовые локации и сцены:', xalign=0), False, False, 0)
         self.scenario_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         page.pack_start(self.scenario_box, False, False, 0)
@@ -984,6 +1011,10 @@ class RoomEditor(Gtk.Window):
                 self.s_gain.set_value(float(s.get('gain', 1.0)))
                 self.s_loop.set_active(bool(s.get('loop', True)))
                 self.traj_loop.set_active(bool(s.get('trajectory_loop', False)))
+                self.s_traj_type.set_active_id(s.get('trajectory_type', 'linear') or 'linear')
+                orb = s.get('orbit') or {}
+                self.s_orbit_radius.set_value(float(orb.get('radius', 2.0)))
+                self.s_orbit_period.set_value(float(orb.get('period', 4.0)))
                 prof = s.get('profile', '')
                 if self.s_profile.get_active_id() != prof:
                     self.s_profile.set_active_id(prof)
@@ -1064,6 +1095,15 @@ class RoomEditor(Gtk.Window):
         s['gain'] = round(self.s_gain.get_value(), 2)
         s['loop'] = self.s_loop.get_active()
         s['trajectory_loop'] = self.traj_loop.get_active()
+        tt = self.s_traj_type.get_active_id() or 'linear'
+        s['trajectory_type'] = tt
+        if tt == 'orbit':
+            s['orbit'] = {'center': [round(x, 2) for x in s['pos']],
+                          'radius': round(self.s_orbit_radius.get_value(), 2),
+                          'period': round(self.s_orbit_period.get_value(), 2),
+                          'phase': float((s.get('orbit') or {}).get('phase', 0.0))}
+        else:
+            s.pop('orbit', None)
         if self.s_profile.get_active_id():
             s['profile'] = self.s_profile.get_active_id()
         self.update_availability(); self.mark()
@@ -1310,8 +1350,11 @@ class RoomEditor(Gtk.Window):
         has_s = si is not None and si < len(self._sources())
         kind = self.s_kind.get_active_id() if hasattr(self, 's_kind') else 'file'
         for w in (self.s_id, self.s_kind, self.s_pos[0], self.s_pos[1], self.s_pos[2],
-                  self.s_gain, self.s_profile, self.s_loop, self.source_combo):
+                  self.s_gain, self.s_profile, self.s_loop, self.source_combo, self.s_traj_type):
             self.avail(w, has_s)
+        tt = self.s_traj_type.get_active_id() if hasattr(self, 's_traj_type') else 'linear'
+        self.avail(self.s_orbit_radius, has_s and tt == 'orbit')
+        self.avail(self.s_orbit_period, has_s and tt == 'orbit')
         self.avail(self.s_input, has_s and kind in ('file', 'tone', 'noise', 'player'))
         self.avail(self.s_pw, has_s and kind in ('pipewire', 'player'))
         self.avail(self.s_pw_refresh, has_s and kind in ('pipewire', 'player'))
@@ -1343,6 +1386,16 @@ class RoomEditor(Gtk.Window):
         # render
         has_src = bool(self._sources())
         self.avail(self.render_btn, has_src and not self._render_busy)
+        if hasattr(self, 'del_listener_btn'):
+            self.avail(self.del_listener_btn, len(self._listeners()) > 1)
+        if hasattr(self, 'del_source_btn'):
+            self.avail(self.del_source_btn, has_s)
+        if hasattr(self, 'del_key_btn'):
+            self.avail(self.del_key_btn, has_key)
+        if hasattr(self, 'del_wall_btn'):
+            self.avail(self.del_wall_btn, has_w)
+        if hasattr(self, 'del_profile_btn'):
+            self.avail(self.del_profile_btn, len(self._profiles()) > 1)
 
     # ------------------------------------------------------------ files / render
     def open_room(self):

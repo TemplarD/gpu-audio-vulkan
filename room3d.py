@@ -289,11 +289,36 @@ def blocked_3d(listener, pos, walls, height=3.0):
     return False
 
 
+def _catmull(p0, p1, p2, p3, u):
+    return 0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u +
+                  (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u)
+
+
 def sample_trajectory(src, t):
-    """Evaluate source position/gain at time t (seconds)."""
+    """Evaluate source position/gain at time t (seconds).
+
+    trajectory_type: linear (default), smooth (Catmull-Rom), step, orbit.
+    orbit uses {"center":[x,y,z], "radius":m, "period":s, "phase":rad}.
+    """
     traj = src.get('trajectory') or []
     base_pos = src.get('pos', [0.0, 0.0, 0.0])
     base_gain = float(src.get('gain', 1.0))
+    kind = src.get('trajectory_type', 'linear')
+    orbit = src.get('orbit')
+    if kind == 'orbit' or (orbit and not traj):
+        o = orbit or {}
+        c = o.get('center', base_pos)
+        r = float(o.get('radius', 2.0))
+        period = max(0.05, float(o.get('period', 4.0)))
+        ph = float(o.get('phase', 0.0))
+        if src.get('trajectory_loop', True) is False and t > period:
+            tt = period
+        else:
+            tt = t % period
+        a = 2 * PI * tt / period + ph
+        pos = [float(c[0]) + r * math.cos(a), float(c[1]) + r * math.sin(a),
+               float(c[2]) if len(c) > 2 else float(base_pos[2] if len(base_pos) > 2 else 0.0)]
+        return pos, base_gain
     if not traj:
         return list(base_pos), base_gain
     keys = sorted((float(k.get('t', 0.0)), k) for k in traj)
@@ -305,15 +330,23 @@ def sample_trajectory(src, t):
     if t >= keys[-1][0]:
         k = keys[-1][1]
         return list(k.get('pos', base_pos)), float(k.get('gain', base_gain))
-    for a, b in zip(keys, keys[1:]):
+    for idx, (a, b) in enumerate(zip(keys, keys[1:])):
         if a[0] <= t <= b[0]:
             span = b[0] - a[0]
             f = 0.0 if span <= 0 else (t - a[0]) / span
             pa = a[1].get('pos', base_pos)
             pb = b[1].get('pos', base_pos)
-            pos = [float(pa[i]) + (float(pb[i]) - float(pa[i])) * f for i in range(3)]
             ga = float(a[1].get('gain', base_gain))
             gb = float(b[1].get('gain', base_gain))
+            if kind == 'step':
+                return list(pa), ga
+            if kind == 'smooth':
+                p0 = keys[max(0, idx - 1)][1].get('pos', base_pos)
+                p3 = keys[min(len(keys) - 1, idx + 2)][1].get('pos', base_pos)
+                pos = [_catmull(float(p0[i]), float(pa[i]), float(pb[i]), float(p3[i]), f)
+                       for i in range(3)]
+            else:
+                pos = [float(pa[i]) + (float(pb[i]) - float(pa[i])) * f for i in range(3)]
             return pos, ga + (gb - ga) * f
     return list(base_pos), base_gain
 
@@ -494,7 +527,7 @@ def spatialize_source(y, sr, src, listener, walls, medium, room_height=3.0):
     lgain = float(listener.get('gain', 1.0))
     spd = float(medium['speed'])
     lip = (lpos[2] if len(lpos) > 2 else 0.0)
-    has_traj = bool(src.get('trajectory'))
+    has_traj = bool(src.get('trajectory')) or src.get('trajectory_type') == 'orbit' or bool(src.get('orbit'))
     # Static path: apply propagation delay exactly.
     if not has_traj:
         pos = src.get('pos', [0.0, 0.0, 0.0])
