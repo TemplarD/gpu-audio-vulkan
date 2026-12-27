@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Empty Room",
+  "room": {"size": [8.0, 6.0, 3.0], "ir": "medium_room.wav", "walls": []},
+  "medium": {"preset": "air"},
+  "listeners": [{"id": "L1", "pos": [4.0, 2.0, 1.6], "yaw": 0, "gain": 1.0}],
+  "profiles": {"dry": {"mix": 0.2, "lowcut": 80, "highcut": 18000, "delay": 0, "feedback": 0}},
+  "sources": [{"id": "test", "kind": "tone", "input": "tone:220", "pos": [5.5, 4.0, 1.4],
+               "gain": 0.2, "profile": "dry", "loop": true}],
+  "duration": 4.0
+}

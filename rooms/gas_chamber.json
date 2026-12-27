@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "Gas Chamber — Helium",
+  "room": {"size": [7.0, 5.0, 3.0], "ir": "medium_room.wav"},
+  "medium": {"preset": "helium", "absorption_db_m": 0.01, "lp_hz": 20000},
+  "listeners": [{"id": "L1", "pos": [3.5, 1.5, 1.5], "yaw": 0, "gain": 1.0}],
+  "profiles": {
+    "bright": {"mix": 0.3, "lowcut": 100, "highcut": 18000, "delay": 55, "feedback": 0.12}
+  },
+  "sources": [
+    {"id": "bell", "kind": "tone", "input": "tone:660", "pos": [1.0, 3.8, 1.8],
+     "gain": 0.4, "profile": "bright", "loop": true,
+     "trajectory": [{"t": 0.0, "pos": [1.0, 3.8, 0.8]}, {"t": 2.0, "pos": [6.0, 3.8, 2.6]},
+                    {"t": 4.0, "pos": [1.0, 3.8, 0.8]}], "trajectory_loop": true}
+  ],
+  "duration": 4.0
+}

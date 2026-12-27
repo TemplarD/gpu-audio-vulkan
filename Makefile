@@ -36,6 +36,7 @@ test: all
 	python3 test_viz.py
 	python3 test_live3d.py
 	python3 test_live_effects.py
+	python3 test_room3d.py
 	python3 test_extremes.py
 
 install: all

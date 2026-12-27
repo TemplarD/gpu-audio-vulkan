@@ -113,5 +113,10 @@
 - `docs/ambisonics.md` — FOA encode/decode/rotate (задел HOA/scene v2).
 - `docs/scene-format.md` — JSON сцены v2 и валидатор.
 - `docs/modes.md` — PipeWire sink vs ALSA и маршрутизация входа.
+- `docs/room-format.md` — 3D-комната: слушатели, источники, траектории,
+  профили, среда (газ/вода), готовые сценарии.
+- `room3d.py` / `room_editor.py` — офлайн-рендер и GTK3 3D-редактор;
+  `rooms/*.json` — готовые локации (`studio`, `cave`, `underwater`,
+  `gas_chamber`, `moving_source`, `empty`).
 - `docs/windows.md` — план Windows-порта.
 - `docs/trueaudio.md` — TrueAudio vs XMOS vs Vulkan.

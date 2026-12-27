@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "Cave",
+  "room": {"size": [12.0, 10.0, 5.0], "ir": "cathedral.wav",
+           "walls": [[3.0, 2.0, 7.0, 2.0, 0.0, 5.0], [8.0, 4.0, 8.0, 8.0, 0.0, 5.0],
+                     [2.0, 7.0, 5.0, 7.0, 0.0, 5.0]]},
+  "medium": {"preset": "air", "absorption_db_m": 0.06, "lp_hz": 9000, "scatter": 0.1},
+  "listeners": [{"id": "L1", "pos": [5.5, 5.0, 1.6], "yaw": 0, "gain": 1.0}],
+  "profiles": {
+    "cave": {"mix": 0.55, "lowcut": 60, "highcut": 9000, "delay": 75, "feedback": 0.32,
+             "drive": 0.05, "gain": 1.0, "limiter": 1}
+  },
+  "sources": [
+    {"id": "wind", "kind": "noise", "input": "noise:white", "pos": [9.0, 7.0, 2.0],
+     "gain": 0.4, "profile": "cave", "loop": true,
+     "trajectory": [{"t": 0.0, "pos": [9.0, 7.0, 2.0]}, {"t": 3.0, "pos": [2.0, 3.0, 1.0]},
+                    {"t": 6.0, "pos": [9.0, 7.0, 2.0]}], "trajectory_loop": true}
+  ],
+  "duration": 6.0
+}

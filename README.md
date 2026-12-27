@@ -252,7 +252,31 @@ require float32 WAV output.
 | `test_viz.py` — 32-bin peak stream | 113 frames, finite |
 | `test_live3d.py` — UDP right/left pan | OK |
 | `test_live_effects.py` — `fft_live` ALSA effects + VIZ | OK |
+| `test_room3d.py` — room format, media, multiple listeners, trajectories | OK |
 | `test_extremes.py` — 0/max effects, mono/stereo, guard | OK, no failures |
+
+## 3D room editor
+
+`gpu-reverb-room` opens a GTK3 3D room editor/visualizer:
+
+- perspective room, walls, floor grid, medium tint;
+- listeners (multiple; outputs sum) and sources (file, tone, noise, PipeWire, player/monitor);
+- trajectories with keyframes, playback preview and drag-to-edit;
+- effect profiles (mix, filter, delay, drive, ring, tremolo, limiter) and per-source gain;
+- room media: air, helium, CO2, methane, water, or custom gas;
+- ready scenarios in `rooms/` (`studio`, `cave`, `underwater`, `gas_chamber`,
+  `moving_source`, `empty`);
+- **▶ Render WAV** writes to `~/.cache/gpu-reverb/renders/`;
+- unavailable controls are disabled and dimmed.
+
+CLI:
+
+```bash
+python3 room3d.py rooms/studio.json --validate
+python3 room3d.py rooms/studio.json --out studio.wav
+```
+
+See `docs/room-format.md`.
 
 ## Benchmarks
 

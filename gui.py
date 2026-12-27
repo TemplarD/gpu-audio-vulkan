@@ -144,12 +144,14 @@ STR = {
         log_alsa='ALSA: {} → {}', engine_done='движок завершился',
         help_title='Справка — GPU Reverb', restart='Язык изменён. Приложение перезапустится.',
         fx_hint='Эффекты доступны в режиме PipeWire.',
+        room3d='3D комната',
         tips={
             'mode': 'PipeWire — обрабатывает звук приложений через виртуальный sink. ALSA — захватывает микрофон/линию и играет в колонки.',
             'lang': 'Язык интерфейса и справки. Сохраняется в конфиге.',
             'ir': 'Импульсный отклик — «отпечаток» помещения. Длинный IR = большое эхо, короткий = суше и разборчивее.',
             'presets': 'Готовые IR: small_room — комната, medium_room — студия, large_hall — зал, cathedral — собор, plate — яркая пластина, slapback — короткое эхо.',
             'folder': 'Открыть папку с IR. Можно положить свои WAV 48 кГц.',
+            'room3d': '3D-редактор комнаты: слушатели, источники, траектории, профили эффектов, среда (газ/вода).',
             'capture': 'ALSA-устройство записи (микрофон/линия). Только для ALSA-режима.',
             'output': 'ALSA-устройство вывода. Только для ALSA-режима; лучше наушники.',
             'mix': 'Баланс сухого и реверба: 0 — только голос, 1 — только реверб. Начни с 0.25–0.35, иначе голос «утонет».',
@@ -220,12 +222,14 @@ STR = {
         log_alsa='ALSA: {} → {}', engine_done='engine exited',
         help_title='Help — GPU Reverb', restart='Language changed. Restarting.',
         fx_hint='Effects are available in PipeWire mode.',
+        room3d='3D room',
         tips={
             'mode': 'PipeWire processes app audio through a virtual sink. ALSA captures a microphone/line and plays to speakers.',
             'lang': 'UI and help language; saved in the config.',
             'ir': 'Impulse response — a room fingerprint. Long IR = big reverb; short = drier and clearer.',
             'presets': 'Ready IRs: small_room, medium_room, large_hall, cathedral, plate, slapback.',
-            'folder': 'Open the IR folder; drop your own 48 kHz WAV files there.',
+            'folder': 'Open the IR folder. You can put your own 48 kHz WAVs there.',
+            'room3d': '3D room editor: listeners, sources, trajectories, effect profiles, media (gas/water).',
             'capture': 'ALSA capture device (mic/line). ALSA mode only.',
             'output': 'ALSA playback device. ALSA mode only; headphones recommended.',
             'mix': 'Dry/wet: 0 = voice only, 1 = reverb only. Start at 0.25–0.35 or the voice drowns.',
@@ -554,7 +558,7 @@ class App(Gtk.Window):
 
         # ALSA devices
         self.dev_box = Gtk.Frame(label=T['devices'])
-        self.dev_box.set_no_show_all(True)
+        self.dev_box.set_no_show_all(False)
         outer.pack_start(self.dev_box, False, False, 0)
         grid = Gtk.Grid(column_spacing=8, row_spacing=4, margin=6)
         self.dev_box.add(grid)
@@ -648,6 +652,10 @@ class App(Gtk.Window):
         self.scene_play_btn.get_style_context().add_class('suggested-action')
         self.scene_play_btn.connect('clicked', lambda *_: self.play_ambience())
         row.pack_start(self.scene_play_btn, False, False, 0)
+        self.room_btn = Gtk.Button(label=T['room3d'])
+        self.room_btn.set_tooltip_text(T['tips']['room3d'])
+        self.room_btn.connect('clicked', lambda *_: self.open_room_editor())
+        row.pack_start(self.room_btn, False, False, 0)
         self.scene_stop_btn = Gtk.Button(label=T['scene_stop'])
         self.scene_stop_btn.connect('clicked', lambda *_: self.stop_ambience())
         row.pack_start(self.scene_stop_btn, False, False, 0)
@@ -907,13 +915,16 @@ class App(Gtk.Window):
         self.mode_hint.set_visible(True)
         if alsa:
             self.stop_mic_sink()
-        self.dev_box.set_visible(alsa)
+        self.dev_box.set_visible(True)
         self.dev_box.set_sensitive(alsa)
+        self.dev_box.set_opacity(1.0 if alsa else 0.42)
         self.sink_btn.set_sensitive(not alsa)
         self.fx_box.set_sensitive(not alsa)
+        self.fx_box.set_opacity(1.0 if not alsa else 0.42)
         self.fx_hint.set_visible(alsa)
         if hasattr(self, 'scene_box'):
             self.scene_box.set_sensitive(not alsa)
+            self.scene_box.set_opacity(1.0 if not alsa else 0.42)
         self.schedule_restart()
 
     def ensure_sink(self, attempt=0):
@@ -1057,6 +1068,16 @@ class App(Gtk.Window):
         dirs = self.ir_dirs()
         if dirs:
             subprocess.Popen(['xdg-open', dirs[0]])
+
+    def open_room_editor(self):
+        script = os.path.join(HERE, 'room_editor.py')
+        if not os.path.exists(script):
+            self.say('room_editor.py not found')
+            return
+        try:
+            subprocess.Popen([sys.executable, script], cwd=HERE, start_new_session=True)
+        except Exception as e:
+            self.say(f'3D editor: {e}')
 
     def load_ir_peaks(self, buckets=420):
         self.ir_peaks = []

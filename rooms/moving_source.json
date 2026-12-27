@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "Moving Source — Two Listeners",
+  "room": {"size": [10.0, 8.0, 3.0], "ir": "cathedral.wav",
+           "walls": [[5.0, 0.0, 5.0, 2.0, 0.0, 3.0], [5.0, 5.0, 5.0, 8.0, 0.0, 3.0]]},
+  "medium": {"preset": "air", "absorption_db_m": 0.04, "lp_hz": 16000},
+  "listeners": [
+    {"id": "L1", "pos": [2.0, 2.0, 1.6], "yaw": 0, "gain": 1.0},
+    {"id": "L2", "pos": [8.0, 6.0, 1.6], "yaw": 180, "gain": 0.8}
+  ],
+  "profiles": {
+    "voice": {"mix": 0.3, "lowcut": 90, "highcut": 10000, "delay": 0, "feedback": 0, "drive": 0.1},
+    "cave": {"mix": 0.6, "lowcut": 50, "highcut": 8000, "delay": 90, "feedback": 0.35}
+  },
+  "sources": [
+    {"id": "walk", "name": "Walker", "kind": "tone", "input": "tone:330", "pos": [5.0, 1.0, 1.4],
+     "gain": 0.35, "profile": "voice", "loop": true,
+     "trajectory": [{"t": 0.0, "pos": [1.0, 2.0, 1.4]}, {"t": 2.0, "pos": [9.0, 2.0, 1.4]},
+                    {"t": 4.0, "pos": [9.0, 6.0, 1.4]}, {"t": 6.0, "pos": [1.0, 6.0, 1.4]},
+                    {"t": 8.0, "pos": [1.0, 2.0, 1.4]}], "trajectory_loop": true}
+  ],
+  "duration": 8.0
+}

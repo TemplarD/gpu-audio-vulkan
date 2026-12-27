@@ -14,7 +14,8 @@ APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 make
 
 mkdir -p "$LIB/scripts" "$BIN" "$SHARE" "$SHARE/ambience" "$CONF" "$UNITDIR" "$APPS"
-cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py gen_ambience.py ambience_stream.py multibus.py mcp_server.py ambisonic.py validate_scene.py style.css "$LIB/"
+cp vk_fir fft_conv fft_stream fft_live *.spv gui.py scene_viz.py scene3d.py events3d.py gen_irs.py gen_ambience.py ambience_stream.py multibus.py mcp_server.py ambisonic.py validate_scene.py style.css room3d.py room_editor.py "$LIB/"
+rm -rf "$LIB/rooms"; cp -r rooms "$LIB/rooms"
 cp scripts/*.sh "$LIB/scripts/"
 chmod +x "$LIB/scripts/"*.sh "$LIB/fft_stream" "$LIB/fft_live" "$LIB/fft_conv" "$LIB/vk_fir"
 
@@ -110,6 +111,11 @@ cat > "$BIN/gpu-reverb-gui" <<EOF
 cd "$LIB" && exec $PY gui.py
 EOF
 chmod +x "$BIN/gpu-reverb" "$BIN/gpu-reverb-gui"
+cat > "$BIN/gpu-reverb-room" <<EOF
+#!/usr/bin/env bash
+cd "$LIB" && exec $PY room_editor.py "\$@"
+EOF
+chmod +x "$BIN/gpu-reverb-room"
 cat > "$BIN/gpu-reverb-mcp" <<EOF
 #!/usr/bin/env bash
 exec /usr/bin/python3 "$LIB/mcp_server.py"
