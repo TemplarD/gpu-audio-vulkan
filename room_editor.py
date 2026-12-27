@@ -118,12 +118,6 @@ class RoomEditor(Gtk.Window):
 
     # ------------------------------------------------------------ UI
     def _build_ui(self):
-        top = Gtk.Box(spacing=5, margin=5)
-        self.add(top)
-        vertical = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        # replace: window child
-        self.remove(top)
-
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(outer)
         bar = Gtk.Box(spacing=5, margin=5)
